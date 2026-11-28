@@ -67,9 +67,6 @@ public final class SessionManager: ObservableObject {
         if let kc = KeychainHelper.shared.getToken(), !kc.isEmpty {
             return kc
         }
-        if let ud = UserDefaults.standard.string(forKey: tokenBackupKey), !ud.isEmpty {
-            return ud
-        }
         return nil
     }
 
@@ -103,13 +100,16 @@ public final class SessionManager: ObservableObject {
         let storedURL = UserDefaults.standard.string(forKey: serverURLStorageKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = storedURL, !url.isEmpty {
-            self.serverURL = url
+            self.serverURL = PortOriginSecurity.normalizeServerURL(url)
         }
 
-        let token = (KeychainHelper.shared.getToken() ?? UserDefaults.standard.string(forKey: tokenBackupKey)) ?? ""
+        // Altlast aus früheren Versionen bereinigen: Tokens dürfen niemals im Klartext in UserDefaults liegen
+        UserDefaults.standard.removeObject(forKey: tokenBackupKey)
+
+        let token = KeychainHelper.shared.getToken() ?? ""
         let cached = loadCachedUserProfile()
 
-        if let url = storedURL, !url.isEmpty, (!token.isEmpty || cached != nil) {
+        if let url = self.serverURL, !url.isEmpty, !token.isEmpty {
             // Sofort mit lokal gespeichertem Konto starten (0 ms Start ohne blockierenden Ladebildschirm)
             self.currentUser = cached ?? UserProfile(
                 id: "cached_user",
@@ -454,12 +454,42 @@ public final class SessionManager: ObservableObject {
 
     // MARK: - Anmeldung & Abmeldung
 
+    public func clearAllLocalUserData() {
+        OfflineDownloadManager.shared.removeAllDownloads()
+        FavoritesManager.shared.resetAll()
+        MusicService.shared.clearAllCaches()
+        AudioPlayerManager.shared.clearResumeAndPlayerForLogout()
+        PodcastProgressStore.shared.resetAll()
+        PortImageCache.shared.clearAllCache()
+        JamManager.shared.leaveJam()
+
+        let ud = UserDefaults.standard
+        for key in ud.dictionaryRepresentation().keys {
+            if key.hasPrefix("pm_avatar_svg_")
+                || key.hasPrefix("port-musik-avatar-cache-v1:")
+                || key.hasPrefix("port_playlist_downloaded_") {
+                ud.removeObject(forKey: key)
+            }
+        }
+    }
+
     public func loginSuccess(user: UserProfile, token: String, serverURL: String) {
+        let normalizedServer = PortOriginSecurity.normalizeServerURL(serverURL)
+        let prevUser = self.currentUser ?? loadCachedUserProfile()
+        let prevServer = self.serverURL.map { PortOriginSecurity.normalizeServerURL($0) }
+        if (prevUser != nil && prevUser?.id != user.id)
+            || (prevServer != nil && !prevServer!.isEmpty && prevServer?.lowercased() != normalizedServer.lowercased()) {
+            clearAllLocalUserData()
+        }
+
+        UserDefaults.standard.removeObject(forKey: tokenBackupKey)
         if !token.isEmpty {
             KeychainHelper.shared.saveToken(token)
-            UserDefaults.standard.set(token, forKey: tokenBackupKey)
+            if !normalizedServer.isEmpty {
+                KeychainHelper.shared.set(token, forKey: "portmusic_token_\(normalizedServer.lowercased())")
+            }
         }
-        updateServerURL(serverURL)
+        updateServerURL(normalizedServer)
         cacheUserProfile(user)
 
         self.currentUser = user
@@ -468,21 +498,37 @@ public final class SessionManager: ObservableObject {
         self.isRestoringSession = false
     }
 
-    public func logout() {
+    public func logout(revokeOnServer: Bool = true) {
+        let oldToken = KeychainHelper.shared.getToken()
+        let oldServer = self.serverURL
+
         KeychainHelper.shared.deleteToken()
+        if let srv = oldServer, !srv.isEmpty {
+            let normSrv = PortOriginSecurity.normalizeServerURL(srv)
+            KeychainHelper.shared.delete(forKey: "portmusic_token_\(normSrv.lowercased())")
+            KeychainHelper.shared.delete(forKey: "portmusic_token_\(srv.lowercased())")
+        }
         UserDefaults.standard.removeObject(forKey: tokenBackupKey)
         clearCachedUserProfile()
+        clearAllLocalUserData()
 
         self.currentUser = nil
         self.isAuthenticated = false
         self.isOfflineMode = false
         self.isRestoringSession = false
+
+        if revokeOnServer, allowsOnlineRequests, let srv = oldServer, !srv.isEmpty, let tok = oldToken, !tok.isEmpty {
+            Task {
+                await AuthService.shared.logout(serverURL: srv, token: tok)
+            }
+        }
     }
 
     public func updateServerURL(_ url: String) {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        UserDefaults.standard.set(trimmed, forKey: serverURLStorageKey)
-        self.serverURL = trimmed.isEmpty ? nil : trimmed
+        let normalized = trimmed.isEmpty ? "" : PortOriginSecurity.normalizeServerURL(trimmed)
+        UserDefaults.standard.set(normalized, forKey: serverURLStorageKey)
+        self.serverURL = normalized.isEmpty ? nil : normalized
     }
 
     public func refreshUserProfile() async {

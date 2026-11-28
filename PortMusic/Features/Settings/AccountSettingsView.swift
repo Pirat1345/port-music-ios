@@ -10,6 +10,7 @@ public struct AccountSettingsView: View {
 
     @State private var displayName: String = ""
     @State private var email: String = ""
+    @State private var emailConfirmPassword: String = ""
     @State private var isSavingProfile: Bool = false
     @State private var profileMessage: String? = nil
     @State private var profileSuccess: Bool = false
@@ -33,6 +34,8 @@ public struct AccountSettingsView: View {
     @State private var setupQRCodeDataURL: String? = nil
     @State private var setupSecret: String? = nil
     @State private var totpVerifyCode: String = ""
+    @State private var setup2FAPassword: String = ""
+    @State private var showSetup2FAForm: Bool = false
     @State private var disablePassword: String = ""
     @State private var showDisable2FAForm: Bool = false
     @State private var backupCodes: [String] = []
@@ -151,6 +154,11 @@ public struct AccountSettingsView: View {
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .foregroundColor(.white)
+                }
+
+                if email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != (activeUser.email ?? "").lowercased() {
+                    SecureField("Aktuelles Passwort zur E-Mail-Änderung", text: $emailConfirmPassword)
                         .foregroundColor(.white)
                 }
 
@@ -330,20 +338,39 @@ public struct AccountSettingsView: View {
                     }
                     .disabled(totpVerifyCode.trimmingCharacters(in: .whitespacesAndNewlines).count < 6 || isWorking2FA)
                 } else {
-                    Button(action: { Task { await start2FASetup() } }) {
-                        HStack {
-                            Spacer()
-                            if isWorking2FA {
-                                ProgressView().tint(.white)
-                            } else {
+                    if showSetup2FAForm {
+                        SecureField("Aktuelles Passwort zur Bestätigung", text: $setup2FAPassword)
+                            .foregroundColor(.white)
+                        Button(action: { Task { await start2FASetup() } }) {
+                            HStack {
+                                Spacer()
+                                if isWorking2FA {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Text("Weiter zur QR-Einrichtung")
+                                        .font(.system(size: 15.5, weight: .semibold))
+                                        .foregroundColor(setup2FAPassword.isEmpty ? .gray : Color(hex: "#0a84ff"))
+                                }
+                                Spacer()
+                            }
+                        }
+                        .disabled(setup2FAPassword.isEmpty || isWorking2FA || isLoading2FA || sessionManager.isOfflineMode)
+                        Button("Abbrechen", role: .cancel) {
+                            showSetup2FAForm = false
+                            setup2FAPassword = ""
+                        }
+                    } else {
+                        Button(action: { showSetup2FAForm = true }) {
+                            HStack {
+                                Spacer()
                                 Text("2FA einrichten")
                                     .font(.system(size: 15.5, weight: .semibold))
                                     .foregroundColor(sessionManager.isOfflineMode ? .gray : Color(hex: "#0a84ff"))
+                                Spacer()
                             }
-                            Spacer()
                         }
+                        .disabled(isWorking2FA || isLoading2FA || sessionManager.isOfflineMode)
                     }
-                    .disabled(isWorking2FA || isLoading2FA || sessionManager.isOfflineMode)
                 }
             }
             .listRowBackground(Color(white: 0.11))
@@ -364,15 +391,18 @@ public struct AccountSettingsView: View {
 
     // MARK: - Networking Helpers
     private func authorizedRequest(path: String, method: String) -> URLRequest? {
-        guard !activeBaseURL.isEmpty, let url = URL(string: "\(activeBaseURL)\(path)") else { return nil }
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else { return nil }
+        let normalizedBase = PortOriginSecurity.normalizeServerURL(activeBaseURL)
+        guard !normalizedBase.isEmpty, let url = URL(string: "\(normalizedBase)\(path)") else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.timeoutInterval = 12
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token = sessionManager.currentToken, !token.isEmpty {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            req.setValue(token, forHTTPHeaderField: "x-session-token")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(
+            to: &req,
+            token: sessionManager.currentToken,
+            serverURL: normalizedBase
+        )
         return req
     }
 
@@ -408,7 +438,7 @@ public struct AccountSettingsView: View {
         req.httpBody = body
 
         do {
-            let (respData, resp) = try await URLSession.shared.data(for: req)
+            let (respData, resp) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
             if (200...299).contains(code) {
                 PortImageCache.shared.clearAllCache()
@@ -442,15 +472,21 @@ public struct AccountSettingsView: View {
         let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanName.isEmpty { payload["displayName"] = cleanName }
-        if !cleanEmail.isEmpty { payload["email"] = cleanEmail }
+        if !cleanEmail.isEmpty {
+            payload["email"] = cleanEmail
+            if cleanEmail.lowercased() != (activeUser.email ?? "").lowercased() && !emailConfirmPassword.isEmpty {
+                payload["currentPassword"] = emailConfirmPassword
+            }
+        }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
             if (200...299).contains(code) {
                 await sessionManager.refreshUserProfile()
                 await MainActor.run {
+                    emailConfirmPassword = ""
                     profileSuccess = true
                     profileMessage = "Name und E-Mail gespeichert."
                 }
@@ -483,7 +519,7 @@ public struct AccountSettingsView: View {
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
             if (200...299).contains(code) {
                 await MainActor.run {
@@ -513,7 +549,7 @@ public struct AccountSettingsView: View {
         isLoading2FA = true
         defer { Task { @MainActor in self.isLoading2FA = false } }
         guard let req = authorizedRequest(path: "/api/auth/2fa/status", method: "GET") else { return }
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
+        if let (data, resp) = try? await PortOriginSecurity.sharedPolicySession.data(for: req),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let enabled = json["enabled"] as? Bool {
@@ -527,13 +563,16 @@ public struct AccountSettingsView: View {
         isWorking2FA = true
         twoFAMessage = nil
         defer { Task { @MainActor in self.isWorking2FA = false } }
-        guard let req = authorizedRequest(path: "/api/auth/2fa/setup", method: "POST") else { return }
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
+        guard var req = authorizedRequest(path: "/api/auth/2fa/setup", method: "POST") else { return }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["currentPassword": setup2FAPassword])
+        if let (data, resp) = try? await PortOriginSecurity.sharedPolicySession.data(for: req),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             await MainActor.run {
                 self.setupQRCodeDataURL = json["qrCode"] as? String
                 self.setupSecret = json["secret"] as? String
+                self.showSetup2FAForm = false
+                self.setup2FAPassword = ""
             }
         } else {
             await MainActor.run {
@@ -552,7 +591,7 @@ public struct AccountSettingsView: View {
         guard var req = authorizedRequest(path: "/api/auth/2fa/verify-setup", method: "POST") else { return }
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["code": codeClean])
 
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
+        if let (data, resp) = try? await PortOriginSecurity.sharedPolicySession.data(for: req),
            let http = resp as? HTTPURLResponse {
             if (200...299).contains(http.statusCode) {
                 let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -583,7 +622,7 @@ public struct AccountSettingsView: View {
         guard var req = authorizedRequest(path: "/api/auth/2fa/disable", method: "POST") else { return }
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["password": disablePassword])
 
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
+        if let (data, resp) = try? await PortOriginSecurity.sharedPolicySession.data(for: req),
            let http = resp as? HTTPURLResponse {
             if (200...299).contains(http.statusCode) {
                 await MainActor.run {

@@ -17,7 +17,7 @@ public final class PortImageCache {
         cfg.timeoutIntervalForRequest = 8.0
         cfg.timeoutIntervalForResource = 15.0
         PortNetworkFirewall.applyPolicy(to: cfg)
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: PortRedirectStrippingDelegate.shared, delegateQueue: nil)
     }()
 
     private init() {
@@ -174,11 +174,13 @@ public final class PortImageCache {
         request.cachePolicy = .returnCacheDataElseLoad
         request.allowsCellularAccess = PortNetworkFirewall.shared.allowsCellularTraffic
         if url.path.hasPrefix("/api/") || url.path.contains("/files/") {
-            let token = KeychainHelper.shared.getToken() ?? UserDefaults.standard.string(forKey: "portmusic_auth_token")
-            if let tok = token, !tok.isEmpty {
-                request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-                request.setValue(tok, forHTTPHeaderField: "x-session-token")
-            }
+            let activeServer = await MainActor.run { SessionManager.shared.serverURL }
+            let token = KeychainHelper.shared.getToken()
+            PortOriginSecurity.attachSessionAuthIfSameOrigin(
+                to: &request,
+                token: token,
+                serverURL: activeServer
+            )
         }
 
         do {

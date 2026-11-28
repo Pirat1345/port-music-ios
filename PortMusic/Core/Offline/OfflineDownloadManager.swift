@@ -96,7 +96,7 @@ public final class OfflineDownloadManager: ObservableObject {
         cfg.timeoutIntervalForRequest = 45.0
         cfg.timeoutIntervalForResource = 300.0
         PortNetworkFirewall.applyPolicy(to: cfg, isDownload: true)
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: PortRedirectStrippingDelegate.shared, delegateQueue: nil)
     }()
 
     public func cancelAllActiveDownloads(keepUserMarks: Bool = true) {
@@ -652,10 +652,7 @@ public final class OfflineDownloadManager: ObservableObject {
             var req = URLRequest(url: cand)
             req.httpMethod = "GET"
             req.allowsCellularAccess = PortNetworkFirewall.shared.allowsDownloadsCellular
-            if let tok = token, !tok.isEmpty {
-                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-                req.setValue(tok, forHTTPHeaderField: "x-session-token")
-            }
+            PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: base)
 
             do {
                 downloadProgressMap[track.id] = 0.25
@@ -975,10 +972,8 @@ public final class OfflineDownloadManager: ObservableObject {
         var req = URLRequest(url: url)
         req.timeoutInterval = 12.0
         req.setValue("PortMusic-iOS", forHTTPHeaderField: "User-Agent")
-        if let tok = token, !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            req.setValue(tok, forHTTPHeaderField: "x-session-token")
-        }
+        let serverBase = SessionManager.shared.serverURL
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: serverBase)
         guard let (data, resp) = try? await downloadSession.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode),

@@ -206,7 +206,8 @@ public final class JamAudioEngine {
             var assetOptions: [String: Any] = [
                 AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic
             ]
-            if resolvedURL.path.hasPrefix("/api/files/audio/"),
+            if PortOriginSecurity.isSameServerOrigin(resolvedURL, serverURL: serverURL),
+               resolvedURL.path.hasPrefix("/api/files/audio/"),
                let tok = token, !tok.isEmpty {
                 let headers: [String: String] = [
                     "Authorization": "Bearer \(tok)",
@@ -842,11 +843,7 @@ public final class JamAudioEngine {
         serverURL: String,
         forceLowQuality: Bool = false
     ) -> URL? {
-        var cleanServer = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanServer.hasPrefix("http://") && !cleanServer.hasPrefix("https://") {
-            cleanServer = "http://" + cleanServer
-        }
-        cleanServer = cleanServer.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanServer = PortOriginSecurity.normalizeServerURL(serverURL)
 
         let resolvedString: String
         if rawStreamURL.hasPrefix("http://") || rawStreamURL.hasPrefix("https://") {

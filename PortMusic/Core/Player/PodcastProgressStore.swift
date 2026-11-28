@@ -131,4 +131,13 @@ public final class PodcastProgressStore: ObservableObject {
         self.resumeInfo = nil
         UserDefaults.standard.removeObject(forKey: resumeStorageKey)
     }
+
+    public func resetAll() {
+        self.resumeInfo = nil
+        self.episodeProgressMap.removeAll()
+        self.activeContextByTrackId.removeAll()
+        self.lastPersistedTimestamp = .distantPast
+        UserDefaults.standard.removeObject(forKey: resumeStorageKey)
+        UserDefaults.standard.removeObject(forKey: progressStorageKey)
+    }
 }

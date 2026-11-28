@@ -152,4 +152,14 @@ public final class FavoritesManager: ObservableObject {
             UserDefaults.standard.set(encodedPending, forKey: pendingMutationsKey)
         }
     }
+
+    public func resetAll() {
+        favoritedTrackIds.removeAll()
+        cachedFavoriteTracks.removeAll()
+        pendingMutations.removeAll()
+        isFlushingPending = false
+        UserDefaults.standard.removeObject(forKey: storageKey)
+        UserDefaults.standard.removeObject(forKey: cachedTracksKey)
+        UserDefaults.standard.removeObject(forKey: pendingMutationsKey)
+    }
 }

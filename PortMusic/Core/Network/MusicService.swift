@@ -28,11 +28,19 @@ public final class MusicService {
     }
 
     private func cleanURL(_ raw: String) -> String {
-        var base = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !base.hasPrefix("http://") && !base.hasPrefix("https://") {
-            base = "http://" + base
-        }
-        return base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return PortOriginSecurity.normalizeServerURL(raw)
+    }
+
+    public func clearAllCaches() {
+        let ud = UserDefaults.standard
+        ud.removeObject(forKey: artistCacheStorageKey)
+        ud.removeObject(forKey: curatedRadioCacheKey)
+        ud.removeObject(forKey: radioFavoritesCacheKey)
+        ud.removeObject(forKey: podcastChartsCacheKey)
+        ud.removeObject(forKey: podcastFeedCacheKey)
+        ud.removeObject(forKey: userPlaylistsCacheKey)
+        ud.removeObject(forKey: libraryCollectionsCacheKey)
+        ud.removeObject(forKey: categoryDetailCacheKey)
     }
 
     // MARK: - Stream URL Builder
@@ -1863,7 +1871,8 @@ public final class MusicService {
             }
 
             if let bodyData = try? JSONSerialization.data(withJSONObject: postBody),
-               let (data, response) = try? await URLSession.shared.upload(for: postReq, from: bodyData),
+               PortNetworkFirewall.shared.allowsOnlineRequests,
+               let (data, response) = try? await session.upload(for: postReq, from: bodyData),
                let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let lrc = json["lyrics"] as? String, !lrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1887,15 +1896,13 @@ public final class MusicService {
         }
         comps?.queryItems = queryItems
 
-        guard let url = comps?.url else { return nil }
+        guard let url = comps?.url, PortNetworkFirewall.shared.allowsOnlineRequests else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        if let t = token, !t.isEmpty {
-            request.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &request, token: token, serverURL: cleanBase)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 if let lrc = json["lyrics"] as? String ?? json["lrc"] as? String {

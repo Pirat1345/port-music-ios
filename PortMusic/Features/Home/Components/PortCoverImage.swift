@@ -41,8 +41,7 @@ public func resolveCoverURL(_ raw: String?, serverURL: String) -> URL? {
         return nil
     }
 
-    let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-    let cleanBase = base.hasPrefix("http://") || base.hasPrefix("https://") ? base : "http://\(base)"
+    let cleanBase = PortOriginSecurity.normalizeServerURL(serverURL)
     let path = cleaned.hasPrefix("/") ? cleaned : "/\(cleaned)"
     let full = "\(cleanBase)\(path)"
     if let direct = URL(string: full) {
@@ -70,10 +69,7 @@ public func resolveAvatarURL(_ raw: String?, serverURL: String) -> URL? {
         }
         return nil
     }
-    var base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-    if !base.hasPrefix("http://") && !base.hasPrefix("https://") {
-        base = "http://\(base)"
-    }
+    var base = PortOriginSecurity.normalizeServerURL(serverURL)
     if base.hasSuffix("/api") {
         base = String(base.dropLast(4))
     }
@@ -176,7 +172,7 @@ public struct NativeBoringAvatarView: View {
     }
 }
 
-// MARK: - Native WebKit SVG Avatar View
+// MARK: - Native WebKit SVG Avatar View (JS deaktiviert, CSP-isoliert, Navigation gesperrt)
 public struct PortSVGAvatarView: UIViewRepresentable {
     public let svgContent: String
     public let size: CGFloat
@@ -186,9 +182,30 @@ public struct PortSVGAvatarView: UIViewRepresentable {
         self.size = size
     }
 
+    public func makeCoordinator() -> SVGNavigationCoordinator {
+        SVGNavigationCoordinator()
+    }
+
+    public final class SVGNavigationCoordinator: NSObject, WKNavigationDelegate {
+        public func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            let target = navigationAction.request.url?.absoluteString ?? ""
+            if navigationAction.navigationType == .other && (target.isEmpty || target == "about:blank") {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+            }
+        }
+    }
+
     public func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: size, height: size), configuration: config)
+        webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.isScrollEnabled = false
@@ -200,12 +217,12 @@ public struct PortSVGAvatarView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: WKWebView, context: Context) {
-        let cleanSvg = svgContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSvg.isEmpty else { return }
+        guard let cleanSvg = PortOriginSecurity.sanitizedSVG(svgContent) else { return }
         let html = """
         <!DOCTYPE html>
         <html>
         <head>
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none';">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
         <style>
           * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -231,7 +248,7 @@ public struct PortSVGAvatarView: UIViewRepresentable {
         </body>
         </html>
         """
-        uiView.loadHTMLString(html, baseURL: URL(string: "http://localhost/"))
+        uiView.loadHTMLString(html, baseURL: nil)
     }
 }
 
@@ -375,28 +392,29 @@ public struct PortUserAvatarView: View {
             if raw.contains("base64,") {
                 if let b64 = raw.components(separatedBy: "base64,").last,
                    let data = Data(base64Encoded: b64.trimmingCharacters(in: .whitespacesAndNewlines)),
-                   let str = String(data: data, encoding: .utf8), str.contains("<svg") {
-                    if let parsed = extractBoringColors(from: str) {
+                   let str = String(data: data, encoding: .utf8),
+                   let safeSvg = PortOriginSecurity.sanitizedSVG(str) {
+                    if let parsed = extractBoringColors(from: safeSvg) {
                         self.boringColors = parsed
                     }
-                    self.svgString = str
+                    self.svgString = safeSvg
                     return
                 }
             } else if let commaIdx = raw.firstIndex(of: ",") {
                 let payload = String(raw[raw.index(after: commaIdx)...])
                 let decoded = payload.removingPercentEncoding ?? payload
-                if decoded.contains("<svg") {
-                    if let parsed = extractBoringColors(from: decoded) {
+                if let safeSvg = PortOriginSecurity.sanitizedSVG(decoded) {
+                    if let parsed = extractBoringColors(from: safeSvg) {
                         self.boringColors = parsed
                     }
-                    self.svgString = decoded
+                    self.svgString = safeSvg
                     return
                 }
-            } else if raw.contains("<svg") {
-                if let parsed = extractBoringColors(from: raw) {
+            } else if let safeSvg = PortOriginSecurity.sanitizedSVG(raw) {
+                if let parsed = extractBoringColors(from: safeSvg) {
                     self.boringColors = parsed
                 }
-                self.svgString = raw
+                self.svgString = safeSvg
                 return
             }
         }
@@ -413,11 +431,12 @@ public struct PortUserAvatarView: View {
         let svgCacheKey = "pm_avatar_svg_\(urlKey)"
 
         // 3a. Cache-Prüfung für SVG
-        if let cachedSvg = UserDefaults.standard.string(forKey: svgCacheKey), !cachedSvg.isEmpty {
-            if let parsed = extractBoringColors(from: cachedSvg) {
+        if let cachedSvg = UserDefaults.standard.string(forKey: svgCacheKey),
+           let safeCachedSvg = PortOriginSecurity.sanitizedSVG(cachedSvg) {
+            if let parsed = extractBoringColors(from: safeCachedSvg) {
                 self.boringColors = parsed
             }
-            self.svgString = cachedSvg
+            self.svgString = safeCachedSvg
             return
         }
 
@@ -428,20 +447,23 @@ public struct PortUserAvatarView: View {
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 8.0
                 req.allowsCellularAccess = PortNetworkFirewall.shared.allowsCellularTraffic
-                if let token = SessionManager.shared.currentToken, !token.isEmpty {
-                    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                }
-                let (data, resp) = try await URLSession.shared.data(for: req)
+                PortOriginSecurity.attachSessionAuthIfSameOrigin(
+                    to: &req,
+                    token: SessionManager.shared.currentToken,
+                    serverURL: effectiveServerURL
+                )
+                let (data, resp) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
                 guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                     return
                 }
-                if let str = String(data: data, encoding: .utf8), str.contains("<svg") {
-                    UserDefaults.standard.set(str, forKey: svgCacheKey)
-                    if let parsed = extractBoringColors(from: str) {
+                if let str = String(data: data, encoding: .utf8),
+                   let safeSvg = PortOriginSecurity.sanitizedSVG(str) {
+                    UserDefaults.standard.set(safeSvg, forKey: svgCacheKey)
+                    if let parsed = extractBoringColors(from: safeSvg) {
                         self.boringColors = parsed
                         AvatarDataCache.shared.saveColors(bg: "#ffb238", accent: "#ff4b4b", face: "#000000", rot: parsed.3, for: username.isEmpty ? "User" : username)
                     }
-                    self.svgString = str
+                    self.svgString = safeSvg
                     return
                 }
             } catch {}
@@ -466,10 +488,12 @@ public struct PortUserAvatarView: View {
             var req = URLRequest(url: url)
             req.timeoutInterval = 8.0
             req.allowsCellularAccess = PortNetworkFirewall.shared.allowsCellularTraffic
-            if let token = SessionManager.shared.currentToken, !token.isEmpty {
-                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            }
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            PortOriginSecurity.attachSessionAuthIfSameOrigin(
+                to: &req,
+                token: SessionManager.shared.currentToken,
+                serverURL: effectiveServerURL
+            )
+            let (data, resp) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 return
             }
@@ -479,12 +503,13 @@ public struct PortUserAvatarView: View {
                 return
             }
 
-            if let str = String(data: data, encoding: .utf8), str.contains("<svg") {
-                UserDefaults.standard.set(str, forKey: svgCacheKey)
-                if let parsed = extractBoringColors(from: str) {
+            if let str = String(data: data, encoding: .utf8),
+               let safeSvg = PortOriginSecurity.sanitizedSVG(str) {
+                UserDefaults.standard.set(safeSvg, forKey: svgCacheKey)
+                if let parsed = extractBoringColors(from: safeSvg) {
                     self.boringColors = parsed
                 }
-                self.svgString = str
+                self.svgString = safeSvg
                 return
             }
         } catch {}

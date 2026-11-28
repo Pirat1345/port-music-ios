@@ -90,8 +90,12 @@ public final class ServerProfileManager: ObservableObject {
     }
 
     public func switchServer(to profile: ServerProfile) {
-        let cleanURL = profile.url.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let cleanURL = PortOriginSecurity.normalizeServerURL(profile.url)
         guard !cleanURL.isEmpty else { return }
+
+        if self.activeServerURL.lowercased() != cleanURL.lowercased() {
+            SessionManager.shared.clearAllLocalUserData()
+        }
 
         self.activeServerURL = cleanURL
         SessionManager.shared.updateServerURL(cleanURL)
@@ -110,13 +114,16 @@ public final class ServerProfileManager: ObservableObject {
             }
         } else {
             // Kein Token vorhanden -> Benutzer muss sich für diesen Server anmelden
-            SessionManager.shared.logout()
+            SessionManager.shared.logout(revokeOnServer: false)
         }
     }
 
     public func testConnection(url: String) async -> (reachable: Bool, latencyMs: Int?) {
-        let clean = url.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let testURL = URL(string: "\(clean)/api/auth/status") else {
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else {
+            return (false, nil)
+        }
+        let clean = PortOriginSecurity.normalizeServerURL(url)
+        guard !clean.isEmpty, let testURL = URL(string: "\(clean)/api/auth/status") else {
             return (false, nil)
         }
 
@@ -124,9 +131,15 @@ public final class ServerProfileManager: ObservableObject {
         request.httpMethod = "GET"
         request.timeoutInterval = 6.0
 
+        let session = PortOriginSecurity.makePolicySession(
+            ephemeral: true,
+            timeoutRequest: 6.0,
+            timeoutResource: 6.0
+        )
+
         let startTime = CFAbsoluteTimeGetCurrent()
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await session.data(for: request)
             let elapsed = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
             if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 return (true, elapsed)

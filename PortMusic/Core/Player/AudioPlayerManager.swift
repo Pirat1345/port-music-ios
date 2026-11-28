@@ -118,6 +118,40 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    public func clearResumeAndPlayerForLogout() {
+        avPlayer?.pause()
+        if let token = timeObserverToken, let p = avPlayer {
+            p.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        itemStatusObserver = nil
+        itemDurationObserver = nil
+        itemBufferObserver = nil
+        avPlayer?.replaceCurrentItem(with: nil)
+        avPlayer = nil
+
+        currentTrack = nil
+        isPlaying = false
+        isBuffering = false
+        isPlayingOffline = false
+        duration = 0.0
+        currentTime = 0.0
+        currentServerURL = nil
+        queue.removeAll()
+        queueIndex = 0
+        recentTracks.removeAll()
+        pastTracks.removeAll()
+        nowPlayingArtwork = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+
+        let ud = UserDefaults.standard
+        ud.removeObject(forKey: lastPlayedTrackKey)
+        ud.removeObject(forKey: lastPlayedTimeKey)
+        ud.removeObject(forKey: lastPlayedDurationKey)
+        ud.removeObject(forKey: lastPlayedQueueKey)
+        ud.removeObject(forKey: recentTracksStorageKey)
+    }
+
     public func persistPlayerState() {
         guard let track = currentTrack else { return }
         if let data = try? JSONEncoder().encode(track) {

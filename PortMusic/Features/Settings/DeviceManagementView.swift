@@ -227,22 +227,24 @@ public struct DeviceManagementView: View {
     }
 
     private func loadDevices() async {
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else {
+            isLoading = false
+            return
+        }
         isLoading = true
         errorMessage = nil
-        let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(base)/api/devices") else {
+        let base = PortOriginSecurity.normalizeServerURL(serverURL)
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/devices") else {
             isLoading = false
             return
         }
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        if let tok = token, !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: base)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 let decoded = try JSONDecoder().decode([DeviceDtoItem].self, from: data)
                 await MainActor.run {
@@ -264,18 +266,17 @@ public struct DeviceManagementView: View {
     }
 
     private func revokeDevice(_ target: DeviceDtoItem) async {
-        let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else { return }
+        let base = PortOriginSecurity.normalizeServerURL(serverURL)
         let safeId = target.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target.id
-        guard let url = URL(string: "\(base)/api/devices/\(safeId)") else { return }
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/devices/\(safeId)") else { return }
 
         var req = URLRequest(url: url)
         req.httpMethod = "DELETE"
-        if let tok = token, !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: base)
 
         do {
-            let (_, response) = try await URLSession.shared.data(for: req)
+            let (_, response) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 await MainActor.run {
                     self.devices.removeAll(where: { $0.id == target.id })

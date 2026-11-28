@@ -249,7 +249,7 @@ public struct ArtistDetailView: View {
                                 }
 
                                 // ── SECTION 4: TOP VIDEOS ──
-                                if let videos = artistData?.videos, !videos.isEmpty {
+                                if sessionManager.allowsOnlineRequests, let videos = artistData?.videos, !videos.isEmpty {
                                     videosSection(videos: videos)
                                 }
 
@@ -1810,11 +1810,19 @@ private struct ArtistVideoPlayerSheet: View {
                 }
             }
             .onAppear {
-                if let urlStr = video.previewUrl, let url = URL(string: urlStr) {
-                    let p = AVPlayer(url: url)
-                    self.avPlayer = p
-                    p.play()
+                guard PortNetworkFirewall.shared.allowsOnlineRequests,
+                      let urlStr = video.previewUrl,
+                      let url = URL(string: urlStr) else {
+                    dismiss()
+                    return
                 }
+                let asset = AVURLAsset(
+                    url: url,
+                    options: [AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic]
+                )
+                let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                self.avPlayer = p
+                p.play()
             }
             .onDisappear {
                 avPlayer?.pause()

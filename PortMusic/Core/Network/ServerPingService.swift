@@ -12,17 +12,7 @@ public final class ServerPingService {
     private init() {}
 
     public static func normalize(rawInput: String) -> String {
-        var trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-
-        if !trimmed.lowercased().hasPrefix("http://") && !trimmed.lowercased().hasPrefix("https://") {
-            trimmed = "http://" + trimmed
-        }
-
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        return trimmed
+        return PortOriginSecurity.normalizeServerURL(rawInput)
     }
 
     public func ping(rawInput: String) async -> PingStatus {
@@ -31,11 +21,11 @@ public final class ServerPingService {
             return .failure(reason: "Ungültige Server-Adresse oder IP.")
         }
 
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 4.0
-        config.timeoutIntervalForResource = 5.0
-        PortNetworkFirewall.applyPolicy(to: config)
-        let session = URLSession(configuration: config)
+        let session = PortOriginSecurity.makePolicySession(
+            ephemeral: true,
+            timeoutRequest: 4.0,
+            timeoutResource: 5.0
+        )
 
         let candidates = [
             baseURL.appendingPathComponent("api/health"),
@@ -69,7 +59,19 @@ public final class ServerPingService {
                             detail = "Version: \(version)"
                         }
                     }
-                    return .success(url: normalized, latencyMs: max(elapsedMs, 1), detail: detail)
+                    var effectiveBase = normalized
+                    if let resolvedURL = httpResponse.url,
+                       let resolvedScheme = resolvedURL.scheme,
+                       let resolvedHost = resolvedURL.host {
+                        var comps = URLComponents()
+                        comps.scheme = resolvedScheme
+                        comps.host = resolvedHost
+                        comps.port = resolvedURL.port
+                        if let rebuilt = comps.url?.absoluteString {
+                            effectiveBase = rebuilt.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        }
+                    }
+                    return .success(url: effectiveBase, latencyMs: max(elapsedMs, 1), detail: detail)
                 }
             } catch {
                 let nsError = error as NSError

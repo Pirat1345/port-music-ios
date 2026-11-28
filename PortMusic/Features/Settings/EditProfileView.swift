@@ -7,6 +7,7 @@ public struct EditProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var displayName: String = ""
     @State private var email: String = ""
+    @State private var currentPassword: String = ""
     @State private var isSaving: Bool = false
     @State private var errorMessage: String? = nil
     @State private var showSuccessBanner: Bool = false
@@ -48,6 +49,11 @@ public struct EditProfileView: View {
                             .foregroundColor(.white)
                             .keyboardType(.emailAddress)
                             .autocapitalization(.none)
+                    }
+
+                    if email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != (user.email ?? "").lowercased() {
+                        SecureField("Aktuelles Passwort zur E-Mail-Änderung", text: $currentPassword)
+                            .foregroundColor(.white)
                     }
                 }
                 .listRowBackground(Color(white: 0.10))
@@ -98,10 +104,14 @@ public struct EditProfileView: View {
     }
 
     private func saveProfile() async {
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else {
+            errorMessage = "Offline-Modus aktiv."
+            return
+        }
         isSaving = true
         errorMessage = nil
-        let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(base)/api/auth/profile") else {
+        let base = PortOriginSecurity.normalizeServerURL(serverURL)
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/auth/profile") else {
             isSaving = false
             return
         }
@@ -109,16 +119,22 @@ public struct EditProfileView: View {
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token = SessionManager.shared.currentToken, !token.isEmpty {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(
+            to: &req,
+            token: SessionManager.shared.currentToken,
+            serverURL: base
+        )
 
         var payload: [String: String] = [:]
         if !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["displayName"] = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["email"] = email.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+            payload["email"] = cleanEmail
+            if cleanEmail.lowercased() != (user.email ?? "").lowercased() && !currentPassword.isEmpty {
+                payload["currentPassword"] = currentPassword
+            }
         }
 
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
@@ -128,7 +144,7 @@ public struct EditProfileView: View {
         req.httpBody = body
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 500
             if (200...299).contains(statusCode) {
                 // Lokales UserProfile im SessionManager aktualisieren

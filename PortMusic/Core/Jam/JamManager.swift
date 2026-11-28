@@ -200,11 +200,7 @@ public final class JamManager: ObservableObject {
     // MARK: - REST API (/api/jams)
 
     private func cleanHTTPBase(_ serverURL: String) -> String {
-        var base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !base.hasPrefix("http://") && !base.hasPrefix("https://") {
-            base = "http://" + base
-        }
-        return base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return PortOriginSecurity.normalizeServerURL(serverURL)
     }
 
     private func authorizedRequest(url: URL, method: String = "GET", body: Data? = nil) -> URLRequest {
@@ -214,10 +210,11 @@ public final class JamManager: ObservableObject {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("PortMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
-        if let tok = SessionManager.shared.currentToken, !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            req.setValue(tok, forHTTPHeaderField: "x-session-token")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(
+            to: &req,
+            token: SessionManager.shared.currentToken,
+            serverURL: activeServerURL.isEmpty ? SessionManager.shared.serverURL : activeServerURL
+        )
         if let body = body {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -226,6 +223,7 @@ public final class JamManager: ObservableObject {
     }
 
     public func fetchActiveJams(serverURL: String) async {
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else { return }
         let base = cleanHTTPBase(serverURL)
         guard !base.isEmpty, let url = URL(string: "\(base)/api/jams") else { return }
 
@@ -233,7 +231,13 @@ public final class JamManager: ObservableObject {
         defer { isLoadingJams = false }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: authorizedRequest(url: url))
+            var req = authorizedRequest(url: url)
+            PortOriginSecurity.attachSessionAuthIfSameOrigin(
+                to: &req,
+                token: SessionManager.shared.currentToken,
+                serverURL: base
+            )
+            let (data, response) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return }
             let decoded = try JSONDecoder().decode(JamsListResponse.self, from: data)
             let filtered = decoded.jams.filter { $0.isPublic || $0.jamId == currentJamId }
@@ -257,6 +261,10 @@ public final class JamManager: ObservableObject {
         isPublic: Bool = true,
         serverURL: String
     ) async {
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else {
+            self.errorMessage = "Offline-Modus aktiv."
+            return
+        }
         let base = cleanHTTPBase(serverURL)
         guard !base.isEmpty, let url = URL(string: "\(base)/api/jams/create") else {
             self.errorMessage = "Ungültige Server-URL."
@@ -274,7 +282,13 @@ public final class JamManager: ObservableObject {
 
         do {
             let body = try JSONEncoder().encode(payload)
-            let (data, response) = try await URLSession.shared.data(for: authorizedRequest(url: url, method: "POST", body: body))
+            var req = authorizedRequest(url: url, method: "POST", body: body)
+            PortOriginSecurity.attachSessionAuthIfSameOrigin(
+                to: &req,
+                token: SessionManager.shared.currentToken,
+                serverURL: base
+            )
+            let (data, response) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 self.errorMessage = "Jam konnte nicht erstellt werden."
                 return
@@ -363,13 +377,14 @@ public final class JamManager: ObservableObject {
     }
 
     public func setMode(_ newMode: String) async {
-        guard let jamId = currentJamId, !activeServerURL.isEmpty else { return }
+        guard PortNetworkFirewall.shared.allowsOnlineRequests,
+              let jamId = currentJamId, !activeServerURL.isEmpty else { return }
         let encodedId = jamId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jamId
         guard let url = URL(string: "\(activeServerURL)/api/jams/\(encodedId)/mode") else { return }
         guard let body = try? JSONSerialization.data(withJSONObject: ["mode": newMode]) else { return }
 
         do {
-            let (_, response) = try await URLSession.shared.data(for: authorizedRequest(url: url, method: "PUT", body: body))
+            let (_, response) = try await PortOriginSecurity.sharedPolicySession.data(for: authorizedRequest(url: url, method: "PUT", body: body))
             if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 self.jamMode = newMode
             }
@@ -403,7 +418,7 @@ public final class JamManager: ObservableObject {
                let body = try? JSONSerialization.data(withJSONObject: ["jamId": jamId]) {
                 let req = authorizedRequest(url: url, method: "POST", body: body)
                 Task.detached {
-                    _ = try? await URLSession.shared.data(for: req)
+                    _ = try? await PortOriginSecurity.sharedPolicySession.data(for: req)
                 }
             }
         }
@@ -481,14 +496,7 @@ public final class JamManager: ObservableObject {
 
     private func buildWebSocketURL() -> URL? {
         guard let jamId = currentJamId, !activeServerURL.isEmpty else { return nil }
-        var wsBase = activeServerURL
-        if wsBase.hasPrefix("https://") {
-            wsBase = "wss://" + wsBase.dropFirst("https://".count)
-        } else if wsBase.hasPrefix("http://") {
-            wsBase = "ws://" + wsBase.dropFirst("http://".count)
-        } else {
-            wsBase = "ws://" + wsBase
-        }
+        let wsBase = PortOriginSecurity.normalizeWebSocketBaseURL(activeServerURL)
 
         guard var comps = URLComponents(string: "\(wsBase)/ws/jam") else { return nil }
         comps.queryItems = [

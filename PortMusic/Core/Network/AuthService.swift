@@ -123,7 +123,7 @@ public final class AuthService {
     }
 
     public var currentToken: String? {
-        KeychainHelper.shared.getToken() ?? UserDefaults.standard.string(forKey: tokenKey)
+        KeychainHelper.shared.getToken()
     }
 
     public var currentUser: UserProfile? {
@@ -132,9 +132,9 @@ public final class AuthService {
     }
 
     public func saveSession(user: UserProfile, token: String?) {
+        UserDefaults.standard.removeObject(forKey: tokenKey)
         if let token = token, !token.isEmpty {
             KeychainHelper.shared.saveToken(token)
-            UserDefaults.standard.set(token, forKey: tokenKey)
         }
         if let data = try? JSONEncoder().encode(user) {
             UserDefaults.standard.set(data, forKey: userKey)
@@ -211,11 +211,20 @@ public final class AuthService {
     }
 
     private func makeEphemeralSession(timeout: TimeInterval = 15.0) -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout
-        PortNetworkFirewall.applyPolicy(to: config)
-        return URLSession(configuration: config)
+        PortOriginSecurity.makePolicySession(
+            ephemeral: true,
+            timeoutRequest: timeout,
+            timeoutResource: timeout
+        )
+    }
+
+    public func logout(serverURL: String, token: String?) async {
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else { return }
+        let base = ServerPingService.normalize(rawInput: serverURL)
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/auth/logout") else { return }
+        let request = makeRequest(url: url, method: "POST", token: token, bodyData: Data("{}".utf8))
+        let session = makeEphemeralSession(timeout: 5.0)
+        _ = try? await session.data(for: request)
     }
 
     // MARK: - 1. Sitzungsprüfung (GET /api/auth/check)

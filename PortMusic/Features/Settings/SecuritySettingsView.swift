@@ -126,21 +126,23 @@ public struct SecuritySettingsView: View {
     }
 
     private func fetch2FAStatus() async {
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else {
+            isLoading2FA = false
+            return
+        }
         isLoading2FA = true
-        let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(base)/api/auth/2fa/status") else {
+        let base = PortOriginSecurity.normalizeServerURL(serverURL)
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/auth/2fa/status") else {
             isLoading2FA = false
             return
         }
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        if let tok = token, !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: base)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let enabled = json["enabled"] as? Bool {
@@ -160,10 +162,15 @@ public struct SecuritySettingsView: View {
 
     private func performPasswordChange() async {
         guard canSubmitPassword else { return }
+        guard PortNetworkFirewall.shared.allowsOnlineRequests else {
+            passwordSuccess = false
+            passwordMessage = "Offline-Modus aktiv."
+            return
+        }
         isUpdatingPassword = true
         passwordMessage = nil
-        let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(base)/api/auth/profile") else {
+        let base = PortOriginSecurity.normalizeServerURL(serverURL)
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/auth/profile") else {
             isUpdatingPassword = false
             return
         }
@@ -171,9 +178,7 @@ public struct SecuritySettingsView: View {
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let tok = token, !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        }
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: base)
 
         let payload: [String: String] = [
             "currentPassword": currentPassword,
@@ -187,7 +192,7 @@ public struct SecuritySettingsView: View {
         req.httpBody = httpBody
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 500
             if (200...299).contains(statusCode) {
                 await MainActor.run {
