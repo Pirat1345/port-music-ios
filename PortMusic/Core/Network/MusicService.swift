@@ -12,6 +12,9 @@ public final class MusicService {
     private let podcastFeedCacheKey = "port_music_podcast_feeds_cache_v1"
     private let userPlaylistsCacheKey = "port_music_cached_playlists_v1"
     private let libraryCollectionsCacheKey = "port_music_cached_library_collections_v1"
+    private let listeningStatsStorageKey = "port_music_ios_listening_stats_v1"
+    private let listeningStatsLock = NSLock()
+    private var isSyncingListeningStats = false
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -912,14 +915,16 @@ public final class MusicService {
     }
 
     // MARK: - Device Identifier for Sync
+    // Einheitlich mit AuthService.deviceId ("pm-ios-..."), damit Server-Device-Liste und /api/stats exakt matchen.
     public var currentDeviceId: String {
+        return AuthService.shared.deviceId
+    }
+
+    private var legacyDeviceId: String? {
         let key = "port_music_device_id_ios"
-        if let stored = UserDefaults.standard.string(forKey: key), !stored.isEmpty {
-            return stored
-        }
-        let newId = "ios-" + UUID().uuidString.prefix(12).lowercased()
-        UserDefaults.standard.set(newId, forKey: key)
-        return newId
+        let stored = UserDefaults.standard.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let s = stored, !s.isEmpty, s != currentDeviceId else { return nil }
+        return s
     }
 
     // MARK: - Universal Track Parser from JSON (Stats & History Resilient)
@@ -1101,49 +1106,355 @@ public final class MusicService {
         return combined
     }
 
-    // MARK: - Report Playback to Server (/api/stats + /api/playback)
-    public func reportPlayback(track: Track, serverURL: String, token: String?) async {
-        let base = cleanURL(serverURL)
-        let devId = currentDeviceId
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+    // MARK: - Local Offline Listening Queue & Stats Sync (/api/stats + /api/playback)
 
-        // 1. Sync to /api/stats (Stores in user_settings for multi-device sync)
-        if let statsURL = URL(string: "\(base)/api/stats") {
-            var req = URLRequest(url: statsURL)
-            req.httpMethod = "PUT"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue(devId, forHTTPHeaderField: "X-Device-ID")
-            if let tok = token, !tok.isEmpty {
-                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-                req.setValue(tok, forHTTPHeaderField: "x-session-token")
+    private struct LocalListenTrackSnapshot: Codable {
+        let id: String
+        let title: String
+        let artist: String
+        let album: String?
+        let cover: String
+        let duration: String
+        let durationSeconds: Double
+    }
+
+    private struct LocalListenEntry: Codable {
+        let trackId: String
+        let track: LocalListenTrackSnapshot
+        let timestamp: Int64
+        var durationListened: Double
+    }
+
+    private struct LocalListeningStatsState: Codable {
+        var history: [LocalListenEntry]
+        var totalListenTime: Double
+        var pendingSync: Bool
+        var hydratedFromServer: Bool
+    }
+
+    private static func sanitizeStatsCoverUrl(_ raw: String?) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return "/default-cover.svg"
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("file:")
+            || lower.hasPrefix("capacitor:")
+            || lower.hasPrefix("content:")
+            || lower.hasPrefix("ph:")
+            || lower.hasPrefix("assets-library:") {
+            return "/default-cover.svg"
+        }
+        return trimmed
+    }
+
+    private func loadLocalStatsStateLocked() -> LocalListeningStatsState {
+        if let data = UserDefaults.standard.data(forKey: listeningStatsStorageKey),
+           let decoded = try? JSONDecoder().decode(LocalListeningStatsState.self, from: data) {
+            return decoded
+        }
+        return LocalListeningStatsState(history: [], totalListenTime: 0, pendingSync: false, hydratedFromServer: false)
+    }
+
+    private func saveLocalStatsStateLocked(_ state: LocalListeningStatsState) {
+        if let encoded = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(encoded, forKey: listeningStatsStorageKey)
+        }
+    }
+
+    public func resetLocalListeningStats() {
+        listeningStatsLock.lock()
+        UserDefaults.standard.removeObject(forKey: listeningStatsStorageKey)
+        isSyncingListeningStats = false
+        listeningStatsLock.unlock()
+    }
+
+    /// Erfasst jeden gestarteten Song (online & offline) lokal, damit beim Reconnect nichts verloren geht.
+    public func recordLocalPlayStart(track: Track) {
+        guard !track.isLive, !track.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let snapshot = LocalListenTrackSnapshot(
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            cover: Self.sanitizeStatsCoverUrl(track.coverUrl),
+            duration: track.duration,
+            durationSeconds: track.durationSeconds
+        )
+
+        listeningStatsLock.lock()
+        var state = loadLocalStatsStateLocked()
+        if let last = state.history.last,
+           last.trackId == track.id,
+           (nowMs - last.timestamp) < 300_000 {
+            if !state.pendingSync {
+                state.pendingSync = true
+                saveLocalStatsStateLocked(state)
+            }
+            listeningStatsLock.unlock()
+            return
+        }
+
+        state.history.append(
+            LocalListenEntry(
+                trackId: track.id,
+                track: snapshot,
+                timestamp: nowMs,
+                durationListened: 0
+            )
+        )
+        if state.history.count > 500 {
+            state.history = Array(state.history.suffix(500))
+        }
+        state.pendingSync = true
+        saveLocalStatsStateLocked(state)
+        listeningStatsLock.unlock()
+    }
+
+    /// Addiert gehoerte Sekunden auf den zuletzt gespielten passenden Song (online & offline).
+    public func recordLocalListenDuration(trackId: String, elapsedSeconds: Double, maxDurationSeconds: Double) {
+        guard !trackId.isEmpty, elapsedSeconds > 2.0 else { return }
+        let ceiling = maxDurationSeconds > 5.0 ? maxDurationSeconds : 1800.0
+        let added = min(elapsedSeconds, ceiling)
+        guard added > 0 else { return }
+
+        listeningStatsLock.lock()
+        var state = loadLocalStatsStateLocked()
+        if let idx = state.history.lastIndex(where: { $0.trackId == trackId }) {
+            let nextDur = min(ceiling, state.history[idx].durationListened + added)
+            state.history[idx].durationListened = nextDur
+            state.totalListenTime += added
+            state.pendingSync = true
+            saveLocalStatsStateLocked(state)
+        }
+        listeningStatsLock.unlock()
+    }
+
+    private func parseStatsEntries(from rawHistory: [[String: Any]]) -> [LocalListenEntry] {
+        var parsed: [LocalListenEntry] = []
+        for item in rawHistory {
+            guard let tDict = item["track"] as? [String: Any] else { continue }
+            let tid = (item["trackId"] as? String) ?? (tDict["id"] as? String) ?? ""
+            if tid.isEmpty { continue }
+
+            let ts: Int64
+            if let v = item["timestamp"] as? Int64 {
+                ts = v
+            } else if let v = item["timestamp"] as? Double {
+                ts = Int64(v)
+            } else if let v = item["timestamp"] as? Int {
+                ts = Int64(v)
+            } else {
+                continue
             }
 
-            let trackDict: [String: Any] = [
-                "id": track.id,
-                "title": track.title,
-                "artist": track.artist,
-                "cover": track.coverUrl ?? "/default-cover.svg",
-                "duration": track.duration,
-                "durationSeconds": track.durationSeconds
-            ]
-            let payload: [String: Any] = [
-                "history": [
-                    [
-                        "trackId": track.id,
-                        "track": trackDict,
-                        "timestamp": nowMs,
-                        "durationListened": 0
-                    ]
-                ],
-                "totalListenTime": 0
-            ]
-            if let bodyData = try? JSONSerialization.data(withJSONObject: payload) {
-                req.httpBody = bodyData
-                _ = try? await session.data(for: req)
+            let durListened: Double
+            if let v = item["durationListened"] as? Double {
+                durListened = v
+            } else if let v = item["durationListened"] as? Int {
+                durListened = Double(v)
+            } else {
+                durListened = 0
+            }
+
+            let durSec: Double
+            if let v = tDict["durationSeconds"] as? Double {
+                durSec = v
+            } else if let v = tDict["durationSeconds"] as? Int {
+                durSec = Double(v)
+            } else {
+                durSec = 0
+            }
+
+            let snap = LocalListenTrackSnapshot(
+                id: tid,
+                title: (tDict["title"] as? String) ?? "Unbekannter Titel",
+                artist: (tDict["artist"] as? String) ?? "Unbekannt",
+                album: tDict["album"] as? String,
+                cover: Self.sanitizeStatsCoverUrl(tDict["cover"] as? String),
+                duration: (tDict["duration"] as? String) ?? "0:00",
+                durationSeconds: durSec
+            )
+            parsed.append(LocalListenEntry(trackId: tid, track: snap, timestamp: ts, durationListened: durListened))
+        }
+        return parsed
+    }
+
+    /// Fuehrt lokale (inkl. Offline-) Wiedergaben mit Server-Stats zusammen und laedt sie vollstaendig hoch.
+    public func syncListeningStatsWithServer(serverURL: String, token: String?) async {
+        let base = cleanURL(serverURL)
+        guard !base.isEmpty, let tok = token, !tok.isEmpty else { return }
+
+        let canGoOnline = await MainActor.run {
+            !SessionManager.shared.isOfflineMode && SessionManager.shared.allowsOnlineRequests
+        }
+        guard canGoOnline else { return }
+
+        listeningStatsLock.lock()
+        if isSyncingListeningStats {
+            listeningStatsLock.unlock()
+            return
+        }
+        isSyncingListeningStats = true
+        let initialLocal = loadLocalStatsStateLocked()
+        listeningStatsLock.unlock()
+
+        defer {
+            listeningStatsLock.lock()
+            isSyncingListeningStats = false
+            listeningStatsLock.unlock()
+        }
+
+        let devId = currentDeviceId
+        let legacyId = legacyDeviceId
+
+        var remoteEntries: [LocalListenEntry] = []
+        var remoteTotalTime: Double = 0
+        var fetchSucceeded = false
+
+        if let getURL = URL(string: "\(base)/api/stats") {
+            var getReq = URLRequest(url: getURL)
+            getReq.httpMethod = "GET"
+            getReq.setValue(devId, forHTTPHeaderField: "X-Device-ID")
+            getReq.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            getReq.setValue(tok, forHTTPHeaderField: "x-session-token")
+
+            if let (data, resp) = try? await session.data(for: getReq),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let devices = json["devices"] as? [[String: Any]] {
+                fetchSucceeded = true
+                for dev in devices {
+                    let did = (dev["deviceId"] as? String) ?? ""
+                    let matchesCurrent = (did == devId)
+                    let matchesLegacy = (legacyId != nil && did == legacyId)
+                    guard matchesCurrent || matchesLegacy else { continue }
+
+                    if let rawHist = dev["history"] as? [[String: Any]] {
+                        remoteEntries.append(contentsOf: parseStatsEntries(from: rawHist))
+                    }
+                    if let ttl = dev["totalListenTime"] as? Double {
+                        remoteTotalTime = max(remoteTotalTime, ttl)
+                    } else if let ttlInt = dev["totalListenTime"] as? Int {
+                        remoteTotalTime = max(remoteTotalTime, Double(ttlInt))
+                    }
+                }
             }
         }
 
-        // 2. Sync to /api/playback (Updates active session playback)
+        // Sicherheit: ohne erfolgreiches GET nur dann pushen, wenn wir schon frueher vom Server hydriert wurden
+        guard fetchSucceeded || initialLocal.hydratedFromServer || !initialLocal.history.isEmpty else {
+            return
+        }
+
+        listeningStatsLock.lock()
+        let latestLocal = loadLocalStatsStateLocked()
+        var mergedMap: [Int64: LocalListenEntry] = [:]
+
+        for entry in remoteEntries {
+            mergedMap[entry.timestamp] = entry
+        }
+        for entry in latestLocal.history {
+            if let existing = mergedMap[entry.timestamp] {
+                var combined = entry
+                combined.durationListened = max(existing.durationListened, entry.durationListened)
+                if combined.track.cover == "/default-cover.svg" && existing.track.cover != "/default-cover.svg" {
+                    combined = LocalListenEntry(
+                        trackId: combined.trackId,
+                        track: existing.track,
+                        timestamp: combined.timestamp,
+                        durationListened: combined.durationListened
+                    )
+                }
+                mergedMap[entry.timestamp] = combined
+            } else {
+                mergedMap[entry.timestamp] = entry
+            }
+        }
+
+        let mergedHistory = Array(mergedMap.values.sorted { $0.timestamp < $1.timestamp }.suffix(500))
+        let historyDurSum = mergedHistory.reduce(0.0) { $0 + max(0.0, $1.durationListened) }
+        let mergedTotalTime = max(latestLocal.totalListenTime, remoteTotalTime, historyDurSum)
+
+        let needsUpload = latestLocal.pendingSync
+            || !fetchSucceeded
+            || mergedHistory.count > remoteEntries.count
+            || mergedTotalTime > remoteTotalTime + 0.5
+
+        var nextState = LocalListeningStatsState(
+            history: mergedHistory,
+            totalListenTime: mergedTotalTime,
+            pendingSync: needsUpload,
+            hydratedFromServer: latestLocal.hydratedFromServer || fetchSucceeded
+        )
+        saveLocalStatsStateLocked(nextState)
+        listeningStatsLock.unlock()
+
+        guard needsUpload, let statsURL = URL(string: "\(base)/api/stats") else {
+            return
+        }
+
+        let serializedHistory: [[String: Any]] = mergedHistory.map { entry in
+            var trackDict: [String: Any] = [
+                "id": entry.track.id,
+                "title": entry.track.title,
+                "artist": entry.track.artist,
+                "cover": entry.track.cover,
+                "duration": entry.track.duration,
+                "durationSeconds": entry.track.durationSeconds
+            ]
+            if let alb = entry.track.album, !alb.isEmpty {
+                trackDict["album"] = alb
+            }
+            return [
+                "trackId": entry.trackId,
+                "track": trackDict,
+                "timestamp": entry.timestamp,
+                "durationListened": (entry.durationListened * 10).rounded() / 10
+            ]
+        }
+
+        let payload: [String: Any] = [
+            "history": serializedHistory,
+            "totalListenTime": (mergedTotalTime * 10).rounded() / 10
+        ]
+
+        var putReq = URLRequest(url: statsURL)
+        putReq.httpMethod = "PUT"
+        putReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        putReq.setValue(devId, forHTTPHeaderField: "X-Device-ID")
+        putReq.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        putReq.setValue(tok, forHTTPHeaderField: "x-session-token")
+
+        if let bodyData = try? JSONSerialization.data(withJSONObject: payload) {
+            putReq.httpBody = bodyData
+            if let (_, putResp) = try? await session.data(for: putReq),
+               let httpPut = putResp as? HTTPURLResponse,
+               (200...299).contains(httpPut.statusCode) {
+                listeningStatsLock.lock()
+                let postState = loadLocalStatsStateLocked()
+                // Nur zuruecksetzen, falls waehrend des Uploads kein neuer Song dazwischenkam
+                if postState.history.count == nextState.history.count
+                    && abs(postState.totalListenTime - nextState.totalListenTime) < 0.1 {
+                    nextState.pendingSync = false
+                    saveLocalStatsStateLocked(nextState)
+                }
+                listeningStatsLock.unlock()
+            }
+        }
+    }
+
+    public func reportPlayback(track: Track, serverURL: String, token: String?) async {
+        recordLocalPlayStart(track: track)
+        await syncListeningStatsWithServer(serverURL: serverURL, token: token)
+
+        let base = cleanURL(serverURL)
+        let devId = currentDeviceId
+
+        // Active Session Playback aktualisieren (/api/playback)
         if let playbackURL = URL(string: "\(base)/api/playback") {
             var req = URLRequest(url: playbackURL)
             req.httpMethod = "PUT"
@@ -1159,7 +1470,7 @@ public final class MusicService {
                     "id": track.id,
                     "title": track.title,
                     "artist": track.artist,
-                    "cover": track.coverUrl ?? "/default-cover.svg",
+                    "cover": Self.sanitizeStatsCoverUrl(track.coverUrl),
                     "duration": track.duration,
                     "durationSeconds": track.durationSeconds
                 ],

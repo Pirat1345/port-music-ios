@@ -407,6 +407,11 @@ public final class SessionManager: ObservableObject {
 
     private func handleOnlineSyncAfterReconnect(serverURL: String, token: String) async {
         guard allowsOnlineRequests else { return }
+        await MusicService.shared.syncListeningStatsWithServer(serverURL: serverURL, token: token)
+        let syncedHistory = await MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
+        await MainActor.run {
+            AudioPlayerManager.shared.mergeServerHistory(syncedHistory)
+        }
         await FavoritesManager.shared.syncPendingWithServer(serverURL: serverURL, token: token)
         _ = await MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
         if allowsDownloads {
@@ -457,6 +462,7 @@ public final class SessionManager: ObservableObject {
     public func clearAllLocalUserData() {
         OfflineDownloadManager.shared.removeAllDownloads()
         FavoritesManager.shared.resetAll()
+        MusicService.shared.resetLocalListeningStats()
         MusicService.shared.clearAllCaches()
         AudioPlayerManager.shared.clearResumeAndPlayerForLogout()
         PodcastProgressStore.shared.resetAll()

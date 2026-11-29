@@ -50,6 +50,9 @@ public final class AudioPlayerManager: ObservableObject {
     private var isExtendingAutoplay: Bool = false
     private var prefetchedStreamIds: Set<String> = []
     private var skipTimerWorkItem: DispatchWorkItem? = nil
+    private var listenSegmentStartDate: Date? = nil
+    private var listenSegmentTrackId: String? = nil
+    private var listenSegmentTrackDuration: Double = 0.0
     private let recentTracksStorageKey = "port_music_recent_tracks"
 
     private var configuredSkipTimeoutSeconds: Int {
@@ -118,7 +121,39 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private func commitActiveListenSegment(syncIfOnline: Bool = false) {
+        guard let start = listenSegmentStartDate,
+              let tid = listenSegmentTrackId,
+              !tid.isEmpty else {
+            listenSegmentStartDate = nil
+            listenSegmentTrackId = nil
+            return
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        let maxDur = listenSegmentTrackDuration
+        listenSegmentStartDate = nil
+        listenSegmentTrackId = nil
+
+        if elapsed > 2.0 {
+            MusicService.shared.recordLocalListenDuration(
+                trackId: tid,
+                elapsedSeconds: elapsed,
+                maxDurationSeconds: maxDur
+            )
+            if syncIfOnline,
+               SessionManager.shared.allowsOnlineRequests,
+               let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL,
+               !effUrl.isEmpty,
+               let tok = SessionManager.shared.currentToken {
+                Task {
+                    await MusicService.shared.syncListeningStatsWithServer(serverURL: effUrl, token: tok)
+                }
+            }
+        }
+    }
+
     public func clearResumeAndPlayerForLogout() {
+        commitActiveListenSegment(syncIfOnline: false)
         avPlayer?.pause()
         if let token = timeObserverToken, let p = avPlayer {
             p.removeTimeObserver(token)
@@ -435,6 +470,7 @@ public final class AudioPlayerManager: ObservableObject {
         let contextQueue = resolvedOffline.queue
 
         if !isQualityRetry {
+            commitActiveListenSegment(syncIfOnline: false)
             // Track-Historie fuer Rueckwaerts-Springen fuehren (nur bei Vorwaerts-Wiedergabe)
             if !isNavigatingBackward, let current = self.currentTrack, current.id != track.id {
                 if !self.pastTracks.contains(where: { $0.id == current.id }) {
@@ -516,6 +552,11 @@ public final class AudioPlayerManager: ObservableObject {
         }
         persistRecentTracks()
 
+        // Hoer-Historie immer lokal vormerken (auch im Offline-Modus), damit Reconnect-Sync alles nachholt
+        if !isQualityRetry && !track.isLive {
+            MusicService.shared.recordLocalPlayStart(track: track)
+        }
+
         // Background Playback Reporting to server (nur wenn online)
         if SessionManager.shared.allowsOnlineRequests {
             Task {
@@ -568,6 +609,11 @@ public final class AudioPlayerManager: ObservableObject {
 
         avPlayer?.play()
         self.isPlaying = true
+        if !track.isLive {
+            self.listenSegmentStartDate = Date()
+            self.listenSegmentTrackId = track.id
+            self.listenSegmentTrackDuration = self.duration
+        }
 
         prefetchUpcomingQueueTracks(serverURL: effectiveServerURL)
         updateNowPlayingInfo()
@@ -707,6 +753,11 @@ public final class AudioPlayerManager: ObservableObject {
         }
         player.play()
         self.isPlaying = true
+        if let track = currentTrack, !track.isLive {
+            self.listenSegmentStartDate = Date()
+            self.listenSegmentTrackId = track.id
+            self.listenSegmentTrackDuration = self.duration
+        }
         updateNowPlayingInfo()
     }
 
@@ -720,6 +771,7 @@ public final class AudioPlayerManager: ObservableObject {
         guard let player = avPlayer else { return }
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
+        commitActiveListenSegment(syncIfOnline: true)
         self.isPlaying = false
         player.pause()
         if let track = currentTrack {
@@ -1374,6 +1426,8 @@ public final class AudioPlayerManager: ObservableObject {
                     self.handledEndForCurrentItem = true
                     print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei EOF erkannt (\(self.currentTime)/\(self.duration)). Dauer korrigiert, springe zum nächsten Titel.")
                     self.duration = self.currentTime
+                    self.listenSegmentTrackDuration = self.currentTime
+                    self.commitActiveListenSegment(syncIfOnline: true)
                     if let track = self.currentTrack {
                         PodcastProgressStore.shared.recordProgress(
                             track: track,
@@ -1390,6 +1444,7 @@ public final class AudioPlayerManager: ObservableObject {
                 return
             }
             self.handledEndForCurrentItem = true
+            self.commitActiveListenSegment(syncIfOnline: true)
             if let track = self.currentTrack {
                 PodcastProgressStore.shared.recordProgress(
                     track: track,
