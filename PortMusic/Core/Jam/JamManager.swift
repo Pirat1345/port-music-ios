@@ -56,8 +56,8 @@ public final class JamManager: ObservableObject {
     }
 
     private var shouldAutoAdvanceTrackEnd: Bool {
-        guard canControlPlayback else { return false }
-        if isClockMaster || members.count <= 1 {
+        guard canControlPlayback, !members.isEmpty else { return false }
+        if isClockMaster || members.count == 1 {
             return true
         }
         return members.first?.clientId == clientId
@@ -899,6 +899,9 @@ public final class JamManager: ObservableObject {
                 internalMinRttMs = lowest.roundTripDelayMs
                 internalClockOffsetMs = medianOffset
                 publishTelemetryIfDue()
+                if engine.getIsPlaying() {
+                    engine.resyncToServerAnchor()
+                }
             }
 
         case "ROOM_STATE":
@@ -1089,7 +1092,9 @@ public final class JamManager: ObservableObject {
         // Niemals laufendes oder bereits ladendes Audio wegen eines ROOM_STATE-Broadcasts (Join/Leave) neu laden!
         if engine.hasTrackLoaded(trackId) || engine.isTrackLoading(trackId) {
             if engine.hasTrackLoaded(trackId) {
-                if pb.status == "playing" && pb.serverTimeToExecute > 0 && !engine.getIsPlaying() {
+                let signature = "\(pb.status)_\(trackId)_\(pb.serverTimeToExecute)_\(pb.trackPositionSeconds)"
+                if pb.status == "playing" && pb.serverTimeToExecute > 0 && (!engine.getIsPlaying() || lastLoadedPlaybackSignature != signature) {
+                    lastLoadedPlaybackSignature = signature
                     engine.schedulePlay(
                         trackId: trackId,
                         serverTimeToExecuteMs: pb.serverTimeToExecute,
@@ -1099,6 +1104,7 @@ public final class JamManager: ObservableObject {
                     )
                     self.isPlaying = true
                 } else if pb.status == "paused" && engine.getIsPlaying() {
+                    lastLoadedPlaybackSignature = signature
                     engine.schedulePause(
                         positionSeconds: pb.trackPositionSeconds,
                         serverTimeToExecuteMs: pb.serverTimeToExecute,

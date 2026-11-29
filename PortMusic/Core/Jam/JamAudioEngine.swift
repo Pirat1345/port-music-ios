@@ -293,13 +293,28 @@ public final class JamAudioEngine {
         } catch {
             print("[JamAudioEngine] Download error for \(trackId): \(error)")
             if !forceLowQuality {
-                return await loadTrack(
+                let savedPending = self.pendingPlayCommand
+                let retryDur = await loadTrack(
                     trackId: trackId,
                     streamURLString: streamURLString,
                     serverURL: serverURL,
                     token: token,
                     forceLowQuality: true
                 )
+                if self.pendingPlayCommand == nil, let pending = savedPending, pending.trackId == trackId {
+                    if self.hasTrackLoaded(trackId) {
+                        self.schedulePlay(
+                            trackId: pending.trackId,
+                            serverTimeToExecuteMs: pending.serverTimeToExecuteMs,
+                            positionSeconds: pending.positionSeconds,
+                            estimatedServerTimeMs: self.serverTimeProvider?() ?? pending.estimatedServerTimeMs,
+                            nudgeMs: pending.nudgeMs
+                        )
+                    } else if self.loadingTrackId == trackId {
+                        self.pendingPlayCommand = pending
+                    }
+                }
+                return retryDur
             }
         }
 
@@ -385,7 +400,7 @@ public final class JamAudioEngine {
         loadGen myGen: UInt64
     ) async throws -> URL? {
         var req = URLRequest(url: url)
-        req.timeoutInterval = 18.0
+        req.timeoutInterval = 4.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("PortMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
         if PortOriginSecurity.isSameServerOrigin(url, serverURL: serverURL),
@@ -395,6 +410,8 @@ public final class JamAudioEngine {
         }
 
         let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 3.0
+        config.timeoutIntervalForResource = 5.0
         config.allowsCellularAccess = PortNetworkFirewall.shared.allowsCellularTraffic
         PortNetworkFirewall.applyPolicy(to: config)
         let session = URLSession(configuration: config)
@@ -412,6 +429,10 @@ public final class JamAudioEngine {
                     return
                 }
                 let mime = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+                if mime.contains("webm") || mime.contains("ogg") || mime.contains("text/html") {
+                    continuation.resume(returning: nil)
+                    return
+                }
                 let ext = mime.contains("mpeg") ? "mp3" : (mime.contains("wav") ? "wav" : "m4a")
                 Task { @MainActor [weak self] in
                     guard let self = self, myGen == self.loadGeneration else {
@@ -507,7 +528,53 @@ public final class JamAudioEngine {
             ]
         }
         let item = AVPlayerItem(asset: AVURLAsset(url: url, options: assetOptions))
-        return attachFallbackItem(item, trackId: trackId, loadGen: myGen)
+        _ = attachFallbackItem(item, trackId: trackId, loadGen: myGen)
+
+        return await withCheckedContinuation { [weak self] continuation in
+            let waiter = FallbackReadyWaiter(continuation: continuation)
+
+            let obs = item.observe(\.status, options: [.initial, .new]) { [weak self] obs, _ in
+                Task { @MainActor [weak self] in
+                    guard let self = self, myGen == self.loadGeneration else {
+                        waiter.finish(nil)
+                        return
+                    }
+                    if obs.status == .readyToPlay {
+                        let dur = obs.duration.seconds
+                        let cleanDur = (dur.isFinite && dur > 0) ? dur : nil
+                        waiter.finish(cleanDur ?? 0.0)
+                    } else if obs.status == .failed {
+                        if self.loadingTrackId == trackId {
+                            self.loadingTrackId = nil
+                        }
+                        self.isItemReady = false
+                        waiter.finish(nil)
+                    }
+                }
+            }
+            waiter.obsToken = obs
+
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self = self, myGen == self.loadGeneration else {
+                        waiter.finish(nil)
+                        return
+                    }
+                    if item.status == .readyToPlay {
+                        let dur = item.duration.seconds
+                        waiter.finish((dur.isFinite && dur > 0) ? dur : 0.0)
+                    } else {
+                        if self.loadingTrackId == trackId {
+                            self.loadingTrackId = nil
+                        }
+                        self.isItemReady = false
+                        waiter.finish(nil)
+                    }
+                }
+            }
+            waiter.timeoutWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: work)
+        }
     }
 
     private func attachFallbackItem(_ item: AVPlayerItem, trackId: String, loadGen myGen: UInt64) -> Double? {
@@ -780,15 +847,12 @@ public final class JamAudioEngine {
         }
 
         let totalFrames = file.length
-        let startFrame = min(totalFrames, max(0, AVAudioFramePosition((positionSeconds * sampleRate).rounded())))
+        guard totalFrames > 64 else { return }
+        let requestedFrame = max(0, AVAudioFramePosition((positionSeconds * sampleRate).rounded()))
+        let safeTailMargin = min(totalFrames - 64, AVAudioFramePosition(sampleRate * 0.25))
+        let startFrame = min(max(0, totalFrames - max(64, safeTailMargin)), requestedFrame)
         let remaining = totalFrames - startFrame
-        guard remaining > 64 else {
-            self.isPlayingState = false
-            self.lastReportedPositionSeconds = currentDurationSeconds
-            onPlaybackStateChanged?(false, currentDurationSeconds, currentDurationSeconds, true)
-            onTrackEnded?(trackId)
-            return
-        }
+        guard remaining > 64 else { return }
 
         scheduleGen &+= 1
         let capturedGen = scheduleGen
@@ -887,6 +951,26 @@ public final class JamAudioEngine {
             }
         } else {
             performDriftCorrectionTick()
+        }
+    }
+
+    public func resyncToServerAnchor() {
+        guard isPlayingState,
+              audioOutputEnabled,
+              currentTrackId == lastAnchorTrackId,
+              anchorServerExecMs > 0 else {
+            return
+        }
+        let expected = clampPosition(expectedServerPositionNow())
+        let actual = currentPositionSeconds()
+        guard abs(actual - expected) > 0.15 else { return }
+
+        lastHardSeekUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
+        if !isUsingFallback, let tid = currentTrackId, audioFile != nil {
+            scheduleAudioEngineSegment(at: expected, delaySeconds: 0.0, trackId: tid)
+        } else if let player = fallbackPlayer, fallbackItem?.status == .readyToPlay {
+            let cm = CMTime(seconds: expected, preferredTimescale: 600)
+            player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         }
     }
 
@@ -1101,5 +1185,27 @@ public final class JamAudioEngine {
             comps.queryItems = items
         }
         return comps.url
+    }
+}
+
+@MainActor
+private final class FallbackReadyWaiter: @unchecked Sendable {
+    private var resumed = false
+    var timeoutWork: DispatchWorkItem? = nil
+    var obsToken: NSKeyValueObservation? = nil
+    private let continuation: CheckedContinuation<Double?, Never>
+
+    init(continuation: CheckedContinuation<Double?, Never>) {
+        self.continuation = continuation
+    }
+
+    func finish(_ value: Double?) {
+        guard !resumed else { return }
+        resumed = true
+        timeoutWork?.cancel()
+        timeoutWork = nil
+        obsToken?.invalidate()
+        obsToken = nil
+        continuation.resume(returning: value)
     }
 }
