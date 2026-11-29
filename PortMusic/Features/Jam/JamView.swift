@@ -245,12 +245,47 @@ public struct JamView: View {
     private var activeSessionContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             sessionStatusCard
+            deviceOutputRoleCard
             JamNowPlayingCard(serverURL: serverURL)
             globalVolumeCard
             queueCard
             connectedDevicesCard
-            nudgeCard
+            if jam.audioOutputEnabled {
+                nudgeCard
+            }
         }
+    }
+
+    private var deviceOutputRoleCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Dieses Gerät")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(jam.audioOutputEnabled
+                         ? "Spielt Audio exakt synchron mit allen Lautsprechern"
+                         : "Nur Fernbedienung (Audio stumm, volle Steuerung)")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color.white.opacity(0.6))
+                }
+                Spacer()
+            }
+
+            Picker("Geräterolle", selection: Binding(
+                get: { jam.audioOutputEnabled },
+                set: { enabled in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    jam.setAudioOutputEnabled(enabled)
+                }
+            )) {
+                Text("Lautsprecher").tag(true)
+                Text("Remote").tag(false)
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 18)
     }
 
     private var sessionStatusCard: some View {
@@ -490,9 +525,11 @@ public struct JamView: View {
                                 }
                             }
 
-                            let nudgeText = member.nudgeMs.map { abs($0) >= 1 ? String(format: "Nudge %+.0f ms", $0) : "" } ?? ""
-                            let rttText = member.rttMs > 0 ? String(format: "RTT %.1f ms", member.rttMs) : "Synchron"
-                            Text([rttText, nudgeText].filter { !$0.isEmpty }.joined(separator: " · "))
+                            let isRemote = (member.audioEnabled == false)
+                            let roleText = isRemote ? "Remote" : "Lautsprecher"
+                            let nudgeText = (!isRemote ? member.nudgeMs.map { abs($0) >= 1 ? String(format: "Nudge %+.0f ms", $0) : "" } : nil) ?? ""
+                            let rttText = member.rttMs > 0 ? String(format: "%.0f ms", member.rttMs) : "Synchron"
+                            Text([roleText, rttText, nudgeText].filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(Color.white.opacity(0.55))
                         }
@@ -705,7 +742,9 @@ private struct JamNowPlayingCard: View {
                         .foregroundColor(.white)
                         .lineLimit(1)
 
-                    Text(jam.currentTrack?.artist ?? "Wähle einen Song aus Home, Suche oder Bibliothek")
+                    Text(jam.isBuffering
+                         ? "Lade & synchronisiere Audio..."
+                         : (jam.currentTrack?.artist ?? "Wähle einen Song aus Home, Suche oder Bibliothek"))
                         .font(.system(size: 13))
                         .foregroundColor(Color.white.opacity(0.62))
                         .lineLimit(1)
@@ -762,9 +801,15 @@ private struct JamNowPlayingCard: View {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     jam.togglePlayPause()
                 } label: {
-                    Image(systemName: jam.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 44))
-                        .foregroundColor(.white)
+                    if jam.isBuffering {
+                        ProgressView()
+                            .tint(.white)
+                            .frame(width: 44, height: 44)
+                    } else {
+                        Image(systemName: jam.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 44))
+                            .foregroundColor(.white)
+                    }
                 }
                 .buttonStyle(.plain)
                 .disabled(!jam.canControlPlayback)

@@ -6,14 +6,15 @@ import UIKit
 public final class JamManager: ObservableObject {
     public static let shared = JamManager()
 
-    // MARK: - BeatSync NTP Konstanten (Schlank ohne UI-Lag oder Datenspitzen)
-    public static let maxNTPMeasurements: Int = 12
-    public static let burstProbeCount: Int = 6
+    // MARK: - BeatSync NTP Konstanten (Schlank & WLAN/Mobilfunk-resistent)
+    public static let maxNTPMeasurements: Int = 16
+    public static let burstProbeCount: Int = 8
     public static let initialNTPIntervalMs: Double = 250.0
     public static let steadyNTPIntervalMs: Double = 4000.0
     public static let probeGapMs: Double = 25.0
-    public static let probeGapToleranceMs: Double = 8.0
-    public static let staleResponseTimeoutMs: Double = 10_000.0
+    public static let probeGapToleranceMs: Double = 20.0
+    public static let livenessPingTimeoutMs: Double = 12_000.0
+    public static let staleResponseTimeoutMs: Double = 28_000.0
 
     // MARK: - Low-Frequency Session State (keine Timer-Updates hierauf!)
     @Published public private(set) var isInJam: Bool = false
@@ -29,6 +30,8 @@ public final class JamManager: ObservableObject {
     @Published public private(set) var queueTracks: [Track] = []
     @Published public private(set) var currentTrack: Track? = nil
     @Published public private(set) var isPlaying: Bool = false
+    @Published public private(set) var isBuffering: Bool = false
+    @Published public private(set) var audioOutputEnabled: Bool = true
     @Published public var globalVolume: Double = 1.0
     @Published public private(set) var nudgeMs: Double = 0.0
     @Published public var errorMessage: String? = nil
@@ -87,17 +90,18 @@ public final class JamManager: ObservableObject {
     private var pendingProbes: [String: Double] = [:]
     private var pendingFirstProbe: JamNTPMeasurement? = nil
     private var pendingFirstProbeGroupId: UInt64? = nil
-    private var measurements: [JamNTPMeasurement] = []
+    private var measurements: [(measurement: JamNTPMeasurement, isPure: Bool)] = []
     private var rawMinRttMs: Double = .infinity
     private var internalClockOffsetMs: Double = 0.0
     private var internalMinRttMs: Double = 0.0
     private var pureCount: Int = 0
     private var impureCount: Int = 0
     private var lastTelemetryPublishUptimeMs: Double = 0.0
-    private var lastProbeSentUptimeMs: Double = 0.0
+    private var lastServerMessageUptimeMs: Double = 0.0
     private var lastLoadedPlaybackSignature: String? = nil
 
     private let nudgeStorageKey = "port_music_jam_nudge_ms"
+    private let audioOutputStorageKey = "port_music_jam_audio_output_enabled"
     private let engine = JamAudioEngine.shared
     private let progressStore = JamProgressStore.shared
 
@@ -111,6 +115,11 @@ public final class JamManager: ObservableObject {
             if saved.isFinite {
                 self.nudgeMs = saved
             }
+        }
+        if UserDefaults.standard.object(forKey: audioOutputStorageKey) != nil {
+            let savedAudioOut = UserDefaults.standard.bool(forKey: audioOutputStorageKey)
+            self.audioOutputEnabled = savedAudioOut
+            self.engine.audioOutputEnabled = savedAudioOut
         }
 
         setupAudioEngineCallbacks()
@@ -186,11 +195,10 @@ public final class JamManager: ObservableObject {
         }
     }
 
-    // MARK: - Monotonic Epoch & NTP Server Estimate
+    // MARK: - Wall-Clock-Anchored NTP Server Estimate (immune to iOS sleep drift)
 
     public func monotonicEpochNowMs() -> Double {
-        let nowUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
-        return clockAnchorWallMs + (nowUptimeMs - clockAnchorUptimeMs)
+        return Date().timeIntervalSince1970 * 1000.0
     }
 
     public func estimatedServerTimeMs() -> Double {
@@ -502,8 +510,7 @@ public final class JamManager: ObservableObject {
         comps.queryItems = [
             URLQueryItem(name: "room", value: jamId),
             URLQueryItem(name: "client_id", value: clientId),
-            URLQueryItem(name: "name", value: displayName),
-            URLQueryItem(name: "is_admin", value: "true")
+            URLQueryItem(name: "name", value: displayName)
         ]
         return comps.url
     }
@@ -533,13 +540,19 @@ public final class JamManager: ObservableObject {
                     self.connectionState = .connected
                     self.reconnectAttempts = 0
                     self.errorMessage = nil
+                    self.lastServerMessageUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
                     if let jamId = self.currentJamId {
                         self.sendJSONImmediate([
                             "type": "JOIN_ROOM",
                             "room_id": jamId,
                             "client_id": self.clientId,
-                            "display_name": self.displayName,
-                            "is_admin": true
+                            "display_name": self.displayName
+                        ])
+                        self.sendJSONImmediate([
+                            "type": "SET_AUDIO_OUTPUT",
+                            "room_id": jamId,
+                            "client_id": self.clientId,
+                            "enabled": self.audioOutputEnabled
                         ])
                     }
                     self.flushPendingOutboundMessages()
@@ -693,7 +706,7 @@ public final class JamManager: ObservableObject {
         pureCount = 0
         impureCount = 0
         lastTelemetryPublishUptimeMs = 0.0
-        lastProbeSentUptimeMs = 0.0
+        lastServerMessageUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
         didRequestInitialNTPSync = false
     }
 
@@ -742,16 +755,18 @@ public final class JamManager: ObservableObject {
         guard connectionState == .connected, webSocketTask != nil else { return }
 
         let nowUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
-        if lastProbeSentUptimeMs > 0.0,
-           (nowUptimeMs - lastProbeSentUptimeMs) > Self.staleResponseTimeoutMs {
-            print("[JamManager] NTP stale timeout (>10s), reconnecting...")
-            lastProbeSentUptimeMs = 0.0
+        let silentMs = lastServerMessageUptimeMs > 0.0 ? (nowUptimeMs - lastServerMessageUptimeMs) : 0.0
+        if silentMs > Self.staleResponseTimeoutMs {
+            print("[JamManager] WebSocket silent (>28s), reconnecting...")
+            lastServerMessageUptimeMs = nowUptimeMs
             closeWebSocketOnly()
             scheduleReconnect()
             return
         }
+        if silentMs > Self.livenessPingTimeoutMs {
+            sendJSONImmediate(["type": "PING"])
+        }
 
-        lastProbeSentUptimeMs = nowUptimeMs
         probeGroupCounter &+= 1
         let groupId = probeGroupCounter
         let totalCompMs = max(0.0, engine.currentOutputLatencyMs() - nudgeMs)
@@ -801,6 +816,7 @@ public final class JamManager: ObservableObject {
     // MARK: - Incoming WS Handling
 
     private func handleIncomingText(_ text: String) {
+        lastServerMessageUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
         guard let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = json["type"] as? String else {
@@ -809,7 +825,6 @@ public final class JamManager: ObservableObject {
 
         switch type {
         case "NTP_RESPONSE":
-            lastProbeSentUptimeMs = 0.0
             let t3 = monotonicEpochNowMs()
             let groupIdNum = (json["probe_group_id"] as? NSNumber)?.uint64Value ?? 0
             let index = (json["probe_group_index"] as? NSNumber)?.intValue ?? 0
@@ -822,13 +837,15 @@ public final class JamManager: ObservableObject {
 
             let offset = ((t1 - t0) + (t2 - t3)) / 2.0
             let rtt = (t3 - t0) - (t2 - t1)
+            guard rtt >= 0 && rtt < 5000.0 else { return }
+
             let measurement = JamNTPMeasurement(
                 t0: t0, t1: t1, t2: t2, t3: t3,
                 clockOffsetMs: offset,
                 roundTripDelayMs: rtt
             )
 
-            if measurements.isEmpty && rtt >= 0 {
+            if measurements.isEmpty {
                 rawMinRttMs = rtt
                 internalMinRttMs = rtt
                 internalClockOffsetMs = offset
@@ -846,35 +863,41 @@ public final class JamManager: ObservableObject {
                 return
             }
 
-            guard let first = pendingFirstProbe, pendingFirstProbeGroupId == groupIdNum else { return }
-            pendingFirstProbe = nil
-            pendingFirstProbeGroupId = nil
-
-            let clientGap = measurement.t0 - first.t0
-            let serverGap = measurement.t1 - first.t1
-            let gapDrift = abs(serverGap - clientGap)
-            guard gapDrift <= Self.probeGapToleranceMs else {
-                impureCount += 1
-                return
+            let best: JamNTPMeasurement
+            let isPure: Bool
+            if let first = pendingFirstProbe, pendingFirstProbeGroupId == groupIdNum {
+                pendingFirstProbe = nil
+                pendingFirstProbeGroupId = nil
+                let clientGap = measurement.t0 - first.t0
+                let serverGap = measurement.t1 - first.t1
+                let gapDrift = abs(serverGap - clientGap)
+                isPure = gapDrift <= Self.probeGapToleranceMs
+                if isPure { pureCount += 1 } else { impureCount += 1 }
+                best = first.roundTripDelayMs <= measurement.roundTripDelayMs ? first : measurement
+            } else {
+                isPure = false
+                best = measurement
             }
 
-            pureCount += 1
-            let best = first.roundTripDelayMs <= measurement.roundTripDelayMs ? first : measurement
-            measurements.append(best)
+            measurements.append((measurement: best, isPure: isPure))
             if measurements.count > Self.maxNTPMeasurements {
                 measurements.removeFirst()
             }
 
-            var bestRtt = Double.infinity
-            var bestOffset = internalClockOffsetMs
-            for m in measurements where m.roundTripDelayMs >= 0 && m.roundTripDelayMs < bestRtt {
-                bestRtt = m.roundTripDelayMs
-                bestOffset = m.clockOffsetMs
-            }
-            if bestRtt.isFinite {
-                rawMinRttMs = bestRtt
-                internalMinRttMs = bestRtt
-                internalClockOffsetMs = bestOffset
+            let pureOnly = measurements.filter { $0.isPure }.map { $0.measurement }
+            let pool = pureOnly.count >= 4 ? pureOnly : measurements.map { $0.measurement }
+            let sortedByRtt = pool.sorted { $0.roundTripDelayMs < $1.roundTripDelayMs }
+            if let lowest = sortedByRtt.first {
+                let sliceLen = max(1, min(sortedByRtt.count, Int(ceil(Double(sortedByRtt.count) / 3.0))))
+                let offsets = sortedByRtt.prefix(sliceLen).map { $0.clockOffsetMs }.sorted()
+                let mid = offsets.count / 2
+                let medianOffset = offsets.count % 2 == 1
+                    ? offsets[mid]
+                    : (offsets[mid - 1] + offsets[mid]) / 2.0
+
+                rawMinRttMs = lowest.roundTripDelayMs
+                internalMinRttMs = lowest.roundTripDelayMs
+                internalClockOffsetMs = medianOffset
                 publishTelemetryIfDue()
             }
 
@@ -951,6 +974,7 @@ public final class JamManager: ObservableObject {
                 sourceUrl: streamUrl
             )
             self.errorMessage = nil
+            self.isBuffering = self.audioOutputEnabled
             let preservedStart = pendingStartPositionByTrackId[trackId] ?? 0.0
             self.currentTrack = track
             if preservedStart <= 0.1 {
@@ -971,10 +995,12 @@ public final class JamManager: ObservableObject {
                     token: SessionManager.shared.currentToken
                 )
                 guard self.isInJam, self.currentJamId == jamIdSnap else { return }
+                self.isBuffering = false
                 if !self.engine.hasTrackLoaded(trackId) {
                     self.isPlaying = false
                     self.errorMessage = "Audio-Stream konnte nicht geladen werden."
                     self.syncDisplayToPlayerManager(forceNowPlaying: true)
+                    self.notifyAudioLoaded(trackId: trackId)
                     return
                 }
                 if let dur = loadedDur, dur > 0 {
@@ -998,9 +1024,7 @@ public final class JamManager: ObservableObject {
                     }
                 }
                 self.notifyAudioLoaded(trackId: trackId)
-                if let startPos = self.pendingStartPositionByTrackId.removeValue(forKey: trackId), startPos > 0.5 {
-                    self.requestPlay(trackId: trackId, at: startPos)
-                }
+                self.pendingStartPositionByTrackId.removeValue(forKey: trackId)
             }
 
         case "SCHEDULE_PLAY":
@@ -1010,6 +1034,7 @@ public final class JamManager: ObservableObject {
             lastLoadedPlaybackSignature = "playing_\(trackId)_\(execTime)_\(pos)"
 
             self.isPlaying = true
+            self.isBuffering = false
             self.progressStore.currentPosition = pos
 
             if engine.hasTrackLoaded(trackId) || engine.isTrackLoading(trackId) {
@@ -1031,6 +1056,7 @@ public final class JamManager: ObservableObject {
             let pos = (json["track_position_seconds"] as? NSNumber)?.doubleValue ?? 0.0
             lastLoadedPlaybackSignature = "paused_\(currentTrack?.id ?? "")_\(execTime)_\(pos)"
             self.isPlaying = false
+            self.isBuffering = false
             self.progressStore.currentPosition = pos
             engine.schedulePause(
                 positionSeconds: pos,
@@ -1039,6 +1065,11 @@ public final class JamManager: ObservableObject {
                 nudgeMs: nudgeMs
             )
             syncDisplayToPlayerManager(forceNowPlaying: true)
+
+        case "ERROR":
+            if let msg = json["message"] as? String, !msg.isEmpty {
+                self.errorMessage = msg
+            }
 
         default:
             break
@@ -1051,6 +1082,32 @@ public final class JamManager: ObservableObject {
         }
 
         guard let trackId = pb.trackId, !trackId.isEmpty else {
+            syncDisplayToPlayerManager(forceNowPlaying: false)
+            return
+        }
+
+        // Niemals laufendes oder bereits ladendes Audio wegen eines ROOM_STATE-Broadcasts (Join/Leave) neu laden!
+        if engine.hasTrackLoaded(trackId) || engine.isTrackLoading(trackId) {
+            if engine.hasTrackLoaded(trackId) {
+                if pb.status == "playing" && pb.serverTimeToExecute > 0 && !engine.getIsPlaying() {
+                    engine.schedulePlay(
+                        trackId: trackId,
+                        serverTimeToExecuteMs: pb.serverTimeToExecute,
+                        positionSeconds: pb.trackPositionSeconds,
+                        estimatedServerTimeMs: estimatedServerTimeMs(),
+                        nudgeMs: nudgeMs
+                    )
+                    self.isPlaying = true
+                } else if pb.status == "paused" && engine.getIsPlaying() {
+                    engine.schedulePause(
+                        positionSeconds: pb.trackPositionSeconds,
+                        serverTimeToExecuteMs: pb.serverTimeToExecute,
+                        estimatedServerTimeMs: estimatedServerTimeMs(),
+                        nudgeMs: nudgeMs
+                    )
+                    self.isPlaying = false
+                }
+            }
             syncDisplayToPlayerManager(forceNowPlaying: false)
             return
         }
@@ -1206,8 +1263,24 @@ public final class JamManager: ObservableObject {
             "stream_url": streamPath,
             "title": track.title,
             "artist": track.artist,
-            "cover_url": track.coverUrl ?? ""
+            "cover_url": track.coverUrl ?? "",
+            "start_position_seconds": cleanStart
         ])
+    }
+
+    public func setAudioOutputEnabled(_ enabled: Bool) {
+        guard self.audioOutputEnabled != enabled else { return }
+        self.audioOutputEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: audioOutputStorageKey)
+        engine.setAudioOutputEnabled(enabled)
+        if let jamId = currentJamId {
+            sendJSON([
+                "type": "SET_AUDIO_OUTPUT",
+                "room_id": jamId,
+                "client_id": clientId,
+                "enabled": enabled
+            ])
+        }
     }
 
     private func buildJamStreamPath(for track: Track) -> String {
@@ -1270,7 +1343,7 @@ public final class JamManager: ObservableObject {
         } else if let cur = currentTrack {
             self.isPlaying = true
             syncDisplayToPlayerManager(forceNowPlaying: true)
-            if engine.hasTrackLoaded(cur.id) {
+            if engine.hasTrackLoaded(cur.id) || !audioOutputEnabled {
                 engine.playOptimisticLocal(trackId: cur.id, at: pos)
                 requestPlay(trackId: cur.id, at: pos)
             } else {

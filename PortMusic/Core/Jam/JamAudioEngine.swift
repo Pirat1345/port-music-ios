@@ -2,34 +2,50 @@ import Foundation
 import AVFoundation
 import CoreMedia
 
-/// Progressive Streaming-Audio-Engine für Port Music Jam auf Basis von Hardware-AVPlayer:
-/// - Streamt per HTTP Range-Requests (minimaler mobiler Datenverbrauch, zuverlässiger iOS-Start)
-/// - Synchronisiert Start-Zeitpunkte mit Preroll + Server-Timeline-Anker
-/// - Hält alle Geräte über sanfte, tonhöhenerhaltende Tempo-Anpassung (PLL 0.985x–1.015x) dauerhaft im Takt
+/// BeatSync Hardware-Audio-Engine für Port Music Jam auf iOS:
+/// - Lädt den einheitlichen MP4/AAC-Stream (oder Offline-Cache) lokal in den RAM/Temp-Cache
+///   und spielt über `AVAudioEngine` + `AVAudioPlayerNode` + `AVAudioUnitTimePitch`
+/// - Ermöglicht sample-genaues Hardware-Scheduling (`AVAudioTime(hostTime:)`) ohne HTTP-Range-Seek-Stottern
+/// - Unterstützt Remote-Only-Modus (`audioOutputEnabled == false`) mit virtueller Live-Timeline
+/// - Fällt für übergroße Dateien (>45 MB) oder Sonderformate sauber auf `AVPlayer` zurück
 @MainActor
 public final class JamAudioEngine {
     public static let shared = JamAudioEngine()
 
     public static let maxTrustworthyOutputLatencyMs: Double = 100.0
-    private static let lookaheadSeconds: Double = 0.05
-    private static let preferredForwardBufferSec: TimeInterval = 8.0
+    private static let lookaheadSeconds: Double = 0.02
+    private static let maxLocalCacheFiles: Int = 5
 
-    private var player: AVPlayer? = nil
-    private var playerItem: AVPlayerItem? = nil
-    private var timeObserverToken: Any? = nil
-    private var itemStatusObserver: NSKeyValueObservation? = nil
-    private var itemDurationObserver: NSKeyValueObservation? = nil
-    private var itemRateObserver: NSKeyValueObservation? = nil
+    // MARK: - AVAudioEngine Nodes (Sample-Accurate Local Buffer/File Playback)
+    private var audioEngine: AVAudioEngine? = nil
+    private var playerNode: AVAudioPlayerNode? = nil
+    private var timePitchNode: AVAudioUnitTimePitch? = nil
+    private var audioFile: AVAudioFile? = nil
+    private var audioFileFormat: AVAudioFormat? = nil
+    private var scheduledStartSeconds: Double = 0.0
+    private var scheduleGen: UInt64 = 0
 
+    // MARK: - AVPlayer Fallback (nur für übergroße Streams >45 MB)
+    private var fallbackPlayer: AVPlayer? = nil
+    private var fallbackItem: AVPlayerItem? = nil
+    private var fallbackStatusObserver: NSKeyValueObservation? = nil
+    private var fallbackEndObserver: NSObjectProtocol? = nil
+    private var isUsingFallback: Bool = false
+
+    // MARK: - Shared State
     private var currentTrackId: String? = nil
+    private var currentStreamURLString: String = ""
+    private var currentServerURL: String = ""
+    private var currentToken: String? = nil
     private var loadingTrackId: String? = nil
     private var isItemReady: Bool = false
     private var currentDurationSeconds: Double = 0.0
     private var isPlayingState: Bool = false
     private var lastReportedPositionSeconds: Double = 0.0
     private var globalVolume: Double = 1.0
+    public var audioOutputEnabled: Bool = true
 
-    // Server-Timeline-Anker für den kontinuierlichen Drift-Abgleich (PLL)
+    // Server-Timeline-Anker
     private var anchorServerExecMs: Double = 0.0
     private var anchorPositionSeconds: Double = 0.0
     private var lastAnchorTrackId: String? = nil
@@ -38,12 +54,12 @@ public final class JamAudioEngine {
 
     private var loadGeneration: UInt64 = 0
     private var playCommandGeneration: UInt64 = 0
-    private var readyContinuation: CheckedContinuation<Double?, Never>? = nil
-    private var readyTimeoutWorkItem: DispatchWorkItem? = nil
+    private var activeDownloadTask: URLSessionDownloadTask? = nil
     private var scheduledPlayWorkItem: DispatchWorkItem? = nil
     private var scheduledPauseWorkItem: DispatchWorkItem? = nil
-    private var playWatchdogWorkItem: DispatchWorkItem? = nil
+    private var progressTimer: Timer? = nil
     private var lastPlaybackEmitUptimeMs: Double = 0.0
+    private var lastDriftCheckUptimeMs: Double = 0.0
 
     private var pendingPlayCommand: (
         trackId: String,
@@ -58,6 +74,12 @@ public final class JamAudioEngine {
     public var onAudioRouteChanged: (() -> Void)?
     public var serverTimeProvider: (() -> Double)?
 
+    private var cacheDirectoryURL: URL {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("port_jam_audio_cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
+    }
+
     private init() {
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
@@ -65,7 +87,11 @@ public final class JamAudioEngine {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.onAudioRouteChanged?()
+                guard let self = self else { return }
+                if self.isPlayingState && self.audioOutputEnabled {
+                    self.recoverAudioEngineAfterRouteOrInterruption()
+                }
+                self.onAudioRouteChanged?()
             }
         }
 
@@ -81,17 +107,14 @@ public final class JamAudioEngine {
             }
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                if type == .ended {
-                    self.configureAudioSession()
-                    if self.isPlayingState {
-                        self.player?.play()
-                    }
+                if type == .ended && self.isPlayingState && self.audioOutputEnabled {
+                    self.recoverAudioEngineAfterRouteOrInterruption()
                 }
             }
         }
     }
 
-    // MARK: - AudioSession & Output Latency
+    // MARK: - AudioSession & Hardware Timing
 
     private func configureAudioSession() {
         do {
@@ -111,14 +134,25 @@ public final class JamAudioEngine {
         return rawMs
     }
 
+    private static func machHostTime(afterSeconds delay: Double) -> UInt64 {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        let nanos = UInt64(max(0.0, delay) * 1_000_000_000.0)
+        let numer = UInt64(max(1, info.numer))
+        let denom = UInt64(max(1, info.denom))
+        let ticks = (nanos / numer) &* denom + ((nanos % numer) &* denom) / numer
+        return mach_absolute_time() &+ ticks
+    }
+
     public func setGlobalVolume(_ volume: Double) {
         let clamped = max(0.0, min(1.0, volume))
         self.globalVolume = clamped
-        player?.volume = Float(clamped)
+        audioEngine?.mainMixerNode.outputVolume = Float(clamped)
+        fallbackPlayer?.volume = Float(clamped)
     }
 
     public func hasTrackLoaded(_ trackId: String) -> Bool {
-        return currentTrackId == trackId && isItemReady && playerItem != nil && playerItem?.status == .readyToPlay
+        return currentTrackId == trackId && isItemReady
     }
 
     public func isTrackLoading(_ trackId: String) -> Bool {
@@ -126,14 +160,31 @@ public final class JamAudioEngine {
     }
 
     public func currentPositionSeconds() -> Double {
-        guard let item = playerItem, item.status == .readyToPlay else {
+        if !isPlayingState {
             return lastReportedPositionSeconds
         }
-        let sec = item.currentTime().seconds
-        if sec.isFinite && sec >= 0 {
-            return currentDurationSeconds > 0 ? min(currentDurationSeconds, sec) : sec
+        if !audioOutputEnabled {
+            return clampPosition(expectedServerPositionNow())
         }
-        return lastReportedPositionSeconds
+        if isUsingFallback, let item = fallbackItem, item.status == .readyToPlay {
+            let sec = item.currentTime().seconds
+            if sec.isFinite && sec >= 0 {
+                return clampPosition(sec)
+            }
+        }
+        if let node = playerNode,
+           let nodeTime = node.lastRenderTime,
+           let playerTime = node.playerTime(forNodeTime: nodeTime),
+           let file = audioFile,
+           file.fileFormat.sampleRate > 0 {
+            if playerTime.sampleTime < 0 {
+                return clampPosition(scheduledStartSeconds)
+            }
+            let rate = Double(timePitchNode?.rate ?? 1.0)
+            let played = (Double(playerTime.sampleTime) / playerTime.sampleRate) * rate
+            return clampPosition(scheduledStartSeconds + max(0.0, played))
+        }
+        return clampPosition(lastReportedPositionSeconds)
     }
 
     public func currentDuration() -> Double {
@@ -144,7 +195,7 @@ public final class JamAudioEngine {
         return isPlayingState
     }
 
-    // MARK: - Progressive Track Loading (HTTP Range Streaming + Offline Cache)
+    // MARK: - Track Loading (Local File Cache + AVAudioFile)
 
     public func loadTrack(
         trackId: String,
@@ -155,197 +206,361 @@ public final class JamAudioEngine {
     ) async -> Double? {
         if !forceLowQuality,
            currentTrackId == trackId,
-           isItemReady,
-           let existing = playerItem,
-           existing.status == .readyToPlay {
-            let dur = existing.duration.seconds
-            let resolved = (dur.isFinite && dur > 0) ? dur : currentDurationSeconds
-            return resolved
+           isItemReady {
+            return currentDurationSeconds > 0 ? currentDurationSeconds : nil
         }
 
         loadGeneration &+= 1
         playCommandGeneration &+= 1
         let myGen = loadGeneration
-        finishReadyContinuation(with: nil)
 
+        cancelActiveDownload()
         cancelScheduledPlay()
         cancelScheduledPause()
+        stopAudioNodes()
+        cleanupFallbackPlayer()
         pendingPlayCommand = nil
-        cleanupItemObservers()
 
         self.loadingTrackId = trackId
         self.currentTrackId = trackId
+        self.currentStreamURLString = streamURLString
+        self.currentServerURL = serverURL
+        self.currentToken = token
         self.isItemReady = false
         self.isPlayingState = false
+        self.isUsingFallback = false
         self.lastReportedPositionSeconds = 0.0
         self.currentDurationSeconds = 0.0
+        self.scheduledStartSeconds = 0.0
         self.anchorServerExecMs = 0.0
         self.anchorPositionSeconds = 0.0
         self.lastAnchorTrackId = nil
 
+        // Remote-Only-Modus: nichts herunterladen, sofort einsatzbereit melden
+        if !audioOutputEnabled {
+            self.loadingTrackId = nil
+            self.isItemReady = true
+            startProgressLoop()
+            if let pending = self.pendingPlayCommand, pending.trackId == trackId {
+                self.pendingPlayCommand = nil
+                self.schedulePlay(
+                    trackId: pending.trackId,
+                    serverTimeToExecuteMs: pending.serverTimeToExecuteMs,
+                    positionSeconds: pending.positionSeconds,
+                    estimatedServerTimeMs: self.serverTimeProvider?() ?? pending.estimatedServerTimeMs,
+                    nudgeMs: pending.nudgeMs
+                )
+            }
+            return 0.0
+        }
+
         configureAudioSession()
 
-        let item: AVPlayerItem
+        // 1. Offline-Download oder lokaler Jam-Cache vorhanden?
         if let localOffline = OfflineDownloadManager.shared.localAudioFileURL(for: trackId) {
-            item = AVPlayerItem(asset: AVURLAsset(url: localOffline))
-        } else {
-            guard PortNetworkFirewall.shared.allowsOnlineRequests,
-                  let resolvedURL = buildIOSCompatibleStreamURL(
+            return finishLoadingLocalFile(url: localOffline, trackId: trackId, loadGen: myGen)
+        }
+        if let cachedLocal = existingCachedFile(for: trackId) {
+            return finishLoadingLocalFile(url: cachedLocal, trackId: trackId, loadGen: myGen)
+        }
+
+        // 2. Einheitlichen MP4/AAC-Stream vom Server laden
+        guard PortNetworkFirewall.shared.allowsOnlineRequests,
+              let resolvedURL = buildIOSCompatibleStreamURL(
                 trackId: trackId,
                 rawStreamURL: streamURLString,
                 serverURL: serverURL,
                 forceLowQuality: forceLowQuality
-            ) else {
-                if myGen == loadGeneration {
-                    loadingTrackId = nil
-                }
-                return nil
+              ) else {
+            if myGen == loadGeneration {
+                loadingTrackId = nil
             }
-            // User-Agent niemals manuell in AVURLAssetHTTPHeaderFieldsKey überschreiben:
-            // CFNetwork nutzt automatisch nativen AppleCoreMedia-Agent, den der Backend-Stream benötigt.
-            var assetOptions: [String: Any] = [
-                AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic
-            ]
-            if PortOriginSecurity.isSameServerOrigin(resolvedURL, serverURL: serverURL),
-               resolvedURL.path.hasPrefix("/api/files/audio/"),
-               let tok = token, !tok.isEmpty {
-                let headers: [String: String] = [
-                    "Authorization": "Bearer \(tok)",
-                    "x-session-token": tok
-                ]
-                assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = headers
-            }
-            item = AVPlayerItem(asset: AVURLAsset(url: resolvedURL, options: assetOptions))
+            return nil
         }
 
-        item.audioTimePitchAlgorithm = .timeDomain
-        item.preferredForwardBufferDuration = Self.preferredForwardBufferSec
-        self.playerItem = item
-
-        if let existingPlayer = self.player {
-            existingPlayer.pause()
-            existingPlayer.automaticallyWaitsToMinimizeStalling = true
-            existingPlayer.volume = Float(globalVolume)
-            existingPlayer.replaceCurrentItem(with: item)
-        } else {
-            let newPlayer = AVPlayer(playerItem: item)
-            newPlayer.automaticallyWaitsToMinimizeStalling = true
-            newPlayer.volume = Float(globalVolume)
-            self.player = newPlayer
-            setupTimeObserver(for: newPlayer)
-        }
-
-        registerEndObservers(for: item)
-
-        return await withCheckedContinuation { [weak self] continuation in
-            guard let self = self, myGen == self.loadGeneration else {
-                continuation.resume(returning: nil)
-                return
-            }
-
-            self.readyContinuation = continuation
-
-            let timeoutWork = DispatchWorkItem { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self = self, myGen == self.loadGeneration else { return }
-                    if self.loadingTrackId == trackId {
-                        self.loadingTrackId = nil
-                    }
-                    self.finishReadyContinuation(with: self.currentDurationSeconds > 0 ? self.currentDurationSeconds : nil)
-                }
-            }
-            self.readyTimeoutWorkItem = timeoutWork
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: timeoutWork)
-
-            self.itemDurationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self] observed, _ in
-                Task { @MainActor [weak self] in
-                    guard let self = self, myGen == self.loadGeneration else { return }
-                    let d = observed.duration.seconds
-                    if d.isFinite && d > 1.0 && (self.currentDurationSeconds <= 0 || d < self.currentDurationSeconds) {
-                        self.currentDurationSeconds = d
-                    }
-                }
-            }
-
-            self.itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-                Task { @MainActor [weak self] in
-                    guard let self = self, myGen == self.loadGeneration else { return }
-                    switch observed.status {
-                    case .readyToPlay:
-                        self.handleItemReadyCheck(observed, trackId: trackId, loadGen: myGen)
-                    case .failed:
-                        print("[JamAudioEngine] AVPlayerItem failed for \(trackId): \(String(describing: observed.error))")
-                        if !forceLowQuality && OfflineDownloadManager.shared.localAudioFileURL(for: trackId) == nil {
-                            self.readyTimeoutWorkItem?.cancel()
-                            self.readyTimeoutWorkItem = nil
-                            let preservedContinuation = self.readyContinuation
-                            self.readyContinuation = nil
-                            Task { @MainActor [weak self] in
-                                guard let self = self, myGen == self.loadGeneration else {
-                                    preservedContinuation?.resume(returning: nil)
-                                    return
-                                }
-                                let retryDur = await self.loadTrack(
-                                    trackId: trackId,
-                                    streamURLString: streamURLString,
-                                    serverURL: serverURL,
-                                    token: token,
-                                    forceLowQuality: true
-                                )
-                                preservedContinuation?.resume(returning: retryDur)
-                            }
-                            return
-                        }
-                        self.loadingTrackId = nil
-                        self.isItemReady = false
-                        self.finishReadyContinuation(with: nil)
-                    case .unknown:
-                        break
-                    @unknown default:
-                        break
-                    }
-                }
-            }
-        }
-    }
-
-    private func handleItemReadyCheck(_ observed: AVPlayerItem, trackId: String, loadGen myGen: UInt64) {
-        guard myGen == self.loadGeneration else { return }
-        guard observed.status == .readyToPlay, !self.isItemReady else { return }
-
-        // Sobald AVPlayerItem .readyToPlay meldet, sofort freigeben (ohne auf isPlaybackLikelyToKeepUp
-        // im pausierten Zustand zu blockieren, da HTTP-Streams oft erst mit player.play() weiterbuffern).
-        self.isItemReady = true
-        self.loadingTrackId = nil
-        let itemDur = observed.duration.seconds
-        if itemDur.isFinite && itemDur > 0 && self.currentDurationSeconds <= 0 {
-            self.currentDurationSeconds = itemDur
-        }
-        let finalDur = self.currentDurationSeconds > 0 ? self.currentDurationSeconds : nil
-        self.finishReadyContinuation(with: finalDur)
-
-        if let pending = self.pendingPlayCommand, pending.trackId == trackId {
-            self.pendingPlayCommand = nil
-            self.schedulePlay(
-                trackId: pending.trackId,
-                serverTimeToExecuteMs: pending.serverTimeToExecuteMs,
-                positionSeconds: pending.positionSeconds,
-                estimatedServerTimeMs: self.serverTimeProvider?() ?? pending.estimatedServerTimeMs,
-                nudgeMs: pending.nudgeMs
+        do {
+            let downloadedURL = try await downloadAudioToCache(
+                trackId: trackId,
+                url: resolvedURL,
+                serverURL: serverURL,
+                token: token,
+                loadGen: myGen
             )
+            guard myGen == loadGeneration else { return nil }
+            if let fileURL = downloadedURL {
+                return finishLoadingLocalFile(url: fileURL, trackId: trackId, loadGen: myGen)
+            }
+        } catch {
+            print("[JamAudioEngine] Download error for \(trackId): \(error)")
+            if !forceLowQuality {
+                return await loadTrack(
+                    trackId: trackId,
+                    streamURLString: streamURLString,
+                    serverURL: serverURL,
+                    token: token,
+                    forceLowQuality: true
+                )
+            }
+        }
+
+        // Fallback auf AVPlayer-Streaming, falls Download fehlschlug
+        guard myGen == loadGeneration else { return nil }
+        return await loadFallbackAVPlayer(url: resolvedURL, trackId: trackId, serverURL: serverURL, token: token, loadGen: myGen)
+    }
+
+    private func finishLoadingLocalFile(url: URL, trackId: String, loadGen myGen: UInt64) -> Double? {
+        guard myGen == loadGeneration else { return nil }
+
+        // Übergroße Dateien (>45 MB) per AVPlayer statt AVAudioFile laden
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let fileSize = attrs[.size] as? NSNumber,
+           fileSize.int64Value > 45 * 1024 * 1024 {
+            return prepareLocalAVPlayerFallback(url: url, trackId: trackId, loadGen: myGen)
+        }
+
+        do {
+            let file = try AVAudioFile(forReading: url)
+            let sampleRate = file.fileFormat.sampleRate
+            let duration = sampleRate > 0 ? Double(file.length) / sampleRate : 0.0
+            self.audioFile = file
+            self.audioFileFormat = file.processingFormat
+            self.isUsingFallback = false
+            self.currentDurationSeconds = duration
+            self.isItemReady = true
+            self.loadingTrackId = nil
+
+            try setupAudioEngineGraph(format: file.processingFormat)
+            startProgressLoop()
+
+            if let pending = self.pendingPlayCommand, pending.trackId == trackId {
+                self.pendingPlayCommand = nil
+                self.schedulePlay(
+                    trackId: pending.trackId,
+                    serverTimeToExecuteMs: pending.serverTimeToExecuteMs,
+                    positionSeconds: pending.positionSeconds,
+                    estimatedServerTimeMs: self.serverTimeProvider?() ?? pending.estimatedServerTimeMs,
+                    nudgeMs: pending.nudgeMs
+                )
+            }
+            return duration > 0 ? duration : nil
+        } catch {
+            print("[JamAudioEngine] AVAudioFile open failed, using local AVPlayer fallback: \(error)")
+            return prepareLocalAVPlayerFallback(url: url, trackId: trackId, loadGen: myGen)
         }
     }
 
-    private func finishReadyContinuation(with duration: Double?) {
-        readyTimeoutWorkItem?.cancel()
-        readyTimeoutWorkItem = nil
-        if let cont = readyContinuation {
-            readyContinuation = nil
-            cont.resume(returning: duration)
+    private func setupAudioEngineGraph(format: AVAudioFormat) throws {
+        let engine = self.audioEngine ?? AVAudioEngine()
+        let node = self.playerNode ?? AVAudioPlayerNode()
+        let pitch = self.timePitchNode ?? AVAudioUnitTimePitch()
+
+        if self.audioEngine == nil {
+            engine.attach(node)
+            engine.attach(pitch)
+            self.audioEngine = engine
+            self.playerNode = node
+            self.timePitchNode = pitch
+        }
+
+        node.stop()
+        engine.disconnectNodeOutput(node)
+        engine.disconnectNodeOutput(pitch)
+        engine.connect(node, to: pitch, format: format)
+        engine.connect(pitch, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = Float(globalVolume)
+        pitch.rate = 1.0
+        pitch.pitch = 0.0
+
+        engine.prepare()
+        if !engine.isRunning {
+            try engine.start()
         }
     }
 
-    // MARK: - Sofortige optimistische lokale Steuerung (Null-Latenz-UI + Audio)
+    private func downloadAudioToCache(
+        trackId: String,
+        url: URL,
+        serverURL: String,
+        token: String?,
+        loadGen myGen: UInt64
+    ) async throws -> URL? {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 18.0
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("PortMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        if PortOriginSecurity.isSameServerOrigin(url, serverURL: serverURL),
+           let tok = token, !tok.isEmpty {
+            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            req.setValue(tok, forHTTPHeaderField: "x-session-token")
+        }
+
+        let config = URLSessionConfiguration.default
+        config.allowsCellularAccess = PortNetworkFirewall.shared.allowsCellularTraffic
+        PortNetworkFirewall.applyPolicy(to: config)
+        let session = URLSession(configuration: config)
+
+        return try await withCheckedThrowingContinuation { [weak self] continuation in
+            let task = session.downloadTask(with: req) { [weak self] tempURL, response, error in
+                if let error = error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let tempURL = tempURL else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let mime = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+                let ext = mime.contains("mpeg") ? "mp3" : (mime.contains("wav") ? "wav" : "m4a")
+                Task { @MainActor [weak self] in
+                    guard let self = self, myGen == self.loadGeneration else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let dest = self.cacheFileURL(for: trackId, ext: ext)
+                    try? FileManager.default.removeItem(at: dest)
+                    do {
+                        try FileManager.default.moveItem(at: tempURL, to: dest)
+                        self.pruneLocalCacheIfNeeded(keeping: dest)
+                        continuation.resume(returning: dest)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+            Task { @MainActor [weak self] in
+                guard let self = self, myGen == self.loadGeneration else {
+                    task.cancel()
+                    continuation.resume(returning: nil)
+                    return
+                }
+                self.activeDownloadTask = task
+                task.resume()
+            }
+        }
+    }
+
+    private func safeCacheKey(for trackId: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        return trackId.unicodeScalars.map { allowed.contains($0) ? String($0) : "_" }.joined()
+    }
+
+    private func cacheFileURL(for trackId: String, ext: String) -> URL {
+        return cacheDirectoryURL.appendingPathComponent("\(safeCacheKey(for: trackId)).\(ext)")
+    }
+
+    private func existingCachedFile(for trackId: String) -> URL? {
+        for ext in ["m4a", "mp3", "wav", "aac"] {
+            let candidate = cacheFileURL(for: trackId, ext: ext)
+            if FileManager.default.fileExists(atPath: candidate.path),
+               let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
+               let size = attrs[.size] as? NSNumber,
+               size.int64Value > 10_000 {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private func pruneLocalCacheIfNeeded(keeping latest: URL) {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: cacheDirectoryURL,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        if urls.count <= Self.maxLocalCacheFiles { return }
+        let sorted = urls.filter { $0 != latest }.sorted { a, b in
+            let dA = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let dB = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return dA < dB
+        }
+        let excess = urls.count - Self.maxLocalCacheFiles
+        for u in sorted.prefix(excess) {
+            try? FileManager.default.removeItem(at: u)
+        }
+    }
+
+    // MARK: - AVPlayer Fallback (für übergroße Dateien / fehlgeschlagenen Download)
+
+    private func prepareLocalAVPlayerFallback(url: URL, trackId: String, loadGen myGen: UInt64) -> Double? {
+        guard myGen == loadGeneration else { return nil }
+        let item = AVPlayerItem(asset: AVURLAsset(url: url))
+        return attachFallbackItem(item, trackId: trackId, loadGen: myGen)
+    }
+
+    private func loadFallbackAVPlayer(
+        url: URL,
+        trackId: String,
+        serverURL: String,
+        token: String?,
+        loadGen myGen: UInt64
+    ) async -> Double? {
+        var assetOptions: [String: Any] = [
+            AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic
+        ]
+        if PortOriginSecurity.isSameServerOrigin(url, serverURL: serverURL),
+           let tok = token, !tok.isEmpty {
+            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = [
+                "Authorization": "Bearer \(tok)",
+                "x-session-token": tok
+            ]
+        }
+        let item = AVPlayerItem(asset: AVURLAsset(url: url, options: assetOptions))
+        return attachFallbackItem(item, trackId: trackId, loadGen: myGen)
+    }
+
+    private func attachFallbackItem(_ item: AVPlayerItem, trackId: String, loadGen myGen: UInt64) -> Double? {
+        cleanupFallbackPlayer()
+        self.isUsingFallback = true
+        self.fallbackItem = item
+        let player = AVPlayer(playerItem: item)
+        player.volume = Float(globalVolume)
+        self.fallbackPlayer = player
+
+        fallbackStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] obs, _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, myGen == self.loadGeneration else { return }
+                if obs.status == .readyToPlay && !self.isItemReady {
+                    self.isItemReady = true
+                    self.loadingTrackId = nil
+                    let dur = obs.duration.seconds
+                    if dur.isFinite && dur > 0 {
+                        self.currentDurationSeconds = dur
+                    }
+                    if let pending = self.pendingPlayCommand, pending.trackId == trackId {
+                        self.pendingPlayCommand = nil
+                        self.schedulePlay(
+                            trackId: pending.trackId,
+                            serverTimeToExecuteMs: pending.serverTimeToExecuteMs,
+                            positionSeconds: pending.positionSeconds,
+                            estimatedServerTimeMs: self.serverTimeProvider?() ?? pending.estimatedServerTimeMs,
+                            nudgeMs: pending.nudgeMs
+                        )
+                    }
+                }
+            }
+        }
+
+        fallbackEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isPlayingState, self.currentTrackId == trackId else { return }
+                self.isPlayingState = false
+                self.lastReportedPositionSeconds = self.currentDurationSeconds
+                self.onPlaybackStateChanged?(false, self.currentDurationSeconds, self.currentDurationSeconds, true)
+                self.onTrackEnded?(trackId)
+            }
+        }
+
+        startProgressLoop()
+        return nil
+    }
+
+    // MARK: - Optimistische lokale Steuerung (<2ms)
 
     public func playOptimisticLocal(trackId: String, at positionSeconds: Double) {
         guard currentTrackId == trackId else { return }
@@ -354,23 +569,13 @@ public final class JamAudioEngine {
         let clamped = clampPosition(positionSeconds)
         lastReportedPositionSeconds = clamped
 
-        if let player = player, let item = playerItem, item.status == .readyToPlay {
-            configureAudioSession()
-            player.automaticallyWaitsToMinimizeStalling = true
-            player.volume = Float(globalVolume)
-            let curPos = item.currentTime().seconds
-            if !curPos.isFinite || abs(curPos - clamped) > 0.6 {
-                let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-                let tol = CMTime(seconds: 0.1, preferredTimescale: 600)
-                player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { [weak self, weak player] _ in
-                    Task { @MainActor [weak self, weak player] in
-                        guard let self = self, let player = player, self.isPlayingState, self.currentTrackId == trackId else { return }
-                        player.play()
-                    }
-                }
-            } else {
-                player.play()
-            }
+        if !audioOutputEnabled {
+            onPlaybackStateChanged?(true, clamped, currentDurationSeconds, true)
+            return
+        }
+
+        if hasTrackLoaded(trackId) {
+            scheduleAudioEngineSegment(at: clamped, delaySeconds: 0.0, trackId: trackId)
         } else {
             pendingPlayCommand = (
                 trackId: trackId,
@@ -380,7 +585,6 @@ public final class JamAudioEngine {
                 nudgeMs: currentNudgeMs
             )
         }
-
         onPlaybackStateChanged?(true, clamped, currentDurationSeconds, true)
     }
 
@@ -391,24 +595,24 @@ public final class JamAudioEngine {
         isPlayingState = false
         let clamped = clampPosition(positionSeconds)
         lastReportedPositionSeconds = clamped
-        player?.pause()
+        stopAudioNodes()
+        fallbackPlayer?.pause()
         onPlaybackStateChanged?(false, clamped, currentDurationSeconds, true)
     }
 
     public func seekOptimisticLocal(to positionSeconds: Double) {
         let clamped = clampPosition(positionSeconds)
         lastReportedPositionSeconds = clamped
+        anchorPositionSeconds = clamped
+        anchorServerExecMs = serverTimeProvider?() ?? (Date().timeIntervalSince1970 * 1000.0)
         lastHardSeekUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
-        if let player = player, let item = playerItem, item.status == .readyToPlay {
-            let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-            let tol = CMTime(seconds: 0.1, preferredTimescale: 600)
-            player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { [weak self, weak player] _ in
-                Task { @MainActor [weak self, weak player] in
-                    guard let self = self, let player = player else { return }
-                    if self.isPlayingState {
-                        player.play()
-                    }
-                }
+
+        if audioOutputEnabled {
+            if isUsingFallback, let player = fallbackPlayer {
+                let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+                player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+            } else if isPlayingState, let tid = currentTrackId, audioFile != nil {
+                scheduleAudioEngineSegment(at: clamped, delaySeconds: 0.0, trackId: tid)
             }
         }
         onPlaybackStateChanged?(isPlayingState, clamped, currentDurationSeconds, true)
@@ -418,14 +622,46 @@ public final class JamAudioEngine {
         guard currentTrackId == trackId, !isPlayingState else { return }
         let clamped = clampPosition(positionSeconds)
         lastReportedPositionSeconds = clamped
-        if let player = player, let item = playerItem, item.status == .readyToPlay {
+        if isUsingFallback, let player = fallbackPlayer {
             let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-            let tol = CMTime(seconds: 0.1, preferredTimescale: 600)
-            player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol)
+            player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         }
     }
 
-    // MARK: - Zuverlässige zeitgesteuerte Synchronisation + Preroll + Watchdog
+    public func setAudioOutputEnabled(_ enabled: Bool) {
+        guard audioOutputEnabled != enabled else { return }
+        audioOutputEnabled = enabled
+
+        if !enabled {
+            stopAudioNodes()
+            fallbackPlayer?.pause()
+            return
+        }
+
+        if let tid = currentTrackId, !currentStreamURLString.isEmpty {
+            let wasPlaying = isPlayingState
+            let execMs = anchorServerExecMs
+            let pos = anchorPositionSeconds
+            let urlStr = currentStreamURLString
+            let srv = currentServerURL
+            let tok = currentToken
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                let _ = await self.loadTrack(trackId: tid, streamURLString: urlStr, serverURL: srv, token: tok)
+                if wasPlaying && self.currentTrackId == tid {
+                    self.schedulePlay(
+                        trackId: tid,
+                        serverTimeToExecuteMs: execMs,
+                        positionSeconds: pos,
+                        estimatedServerTimeMs: self.serverTimeProvider?() ?? (Date().timeIntervalSince1970 * 1000.0),
+                        nudgeMs: self.currentNudgeMs
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - Sample-Genaues Synchron-Scheduling
 
     public func schedulePlay(
         trackId: String,
@@ -452,39 +688,22 @@ public final class JamAudioEngine {
             return
         }
 
-        guard let player = player, let item = playerItem, currentTrackId == trackId else {
-            return
-        }
-
-        guard item.status == .readyToPlay else {
-            pendingPlayCommand = (
-                trackId: trackId,
-                serverTimeToExecuteMs: serverTimeToExecuteMs,
-                positionSeconds: positionSeconds,
-                estimatedServerTimeMs: estimatedServerTimeMs,
-                nudgeMs: nudgeMs
-            )
-            self.isPlayingState = true
-            self.lastReportedPositionSeconds = max(0.0, positionSeconds)
-            onPlaybackStateChanged?(true, self.lastReportedPositionSeconds, currentDurationSeconds, true)
-            return
-        }
+        guard currentTrackId == trackId, isItemReady else { return }
 
         pendingPlayCommand = nil
         playCommandGeneration &+= 1
         let myPlayGen = playCommandGeneration
 
-        configureAudioSession()
-        player.automaticallyWaitsToMinimizeStalling = true
-        player.volume = Float(globalVolume)
-
         let effectiveExecMs = serverTimeToExecuteMs > 0 ? serverTimeToExecuteMs : estimatedServerTimeMs
         self.anchorServerExecMs = effectiveExecMs
         self.anchorPositionSeconds = max(0.0, positionSeconds)
         self.lastAnchorTrackId = trackId
+        self.isPlayingState = true
+        self.lastHardSeekUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
 
-        let outputLatencyMs = currentOutputLatencyMs()
-        let waitTimeMs = (effectiveExecMs - estimatedServerTimeMs) - outputLatencyMs + nudgeMs
+        let outputLatencyMs = audioOutputEnabled ? currentOutputLatencyMs() : 0.0
+        let effectiveNudgeMs = audioOutputEnabled ? nudgeMs : 0.0
+        let waitTimeMs = (effectiveExecMs - estimatedServerTimeMs) - outputLatencyMs + effectiveNudgeMs
 
         let clampedTargetPos: Double
         let startDelaySeconds: Double
@@ -499,100 +718,108 @@ public final class JamAudioEngine {
         }
 
         self.lastReportedPositionSeconds = clampedTargetPos
-        self.isPlayingState = true
-        self.lastHardSeekUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
-
         onPlaybackStateChanged?(true, clampedTargetPos, currentDurationSeconds, true)
+        startProgressLoop()
 
-        let curItemSec = item.currentTime().seconds
-        let expectedAtExec = clampPosition(expectedServerPositionNow())
-        let alreadyPlayingNearTarget = (player.timeControlStatus == .playing || player.rate > 0.05)
-            && curItemSec.isFinite
-            && abs(curItemSec - expectedAtExec) < 0.25
-            && startDelaySeconds < 0.25
-
-        if alreadyPlayingNearTarget {
-            // Bereits optimistisch gestartet: kein hartes Pause/Seek-Stottern, PLL zieht nahtlos auf <25 ms ein
-            self.schedulePlayWatchdog(trackId: trackId, playGen: myPlayGen)
+        if !audioOutputEnabled {
+            stopAudioNodes()
+            fallbackPlayer?.pause()
             return
         }
 
-        let needsSeek = !curItemSec.isFinite || abs(curItemSec - clampedTargetPos) > 0.35
+        configureAudioSession()
 
-        let startPlaybackBlock: () -> Void = { [weak self, weak player] in
-            guard let self = self,
-                  let player = player,
-                  self.isPlayingState,
-                  self.currentTrackId == trackId,
-                  self.playCommandGeneration == myPlayGen else {
-                return
-            }
-
-            if startDelaySeconds > 0.03 {
-                player.pause()
-                player.preroll(atRate: 1.0) { _ in }
-
-                let fireAt = DispatchTime.now() + .milliseconds(Int((startDelaySeconds * 1000.0).rounded()))
-                let startWork = DispatchWorkItem { [weak self, weak player] in
-                    Task { @MainActor [weak self, weak player] in
-                        guard let self = self,
-                              let player = player,
-                              self.isPlayingState,
-                              self.currentTrackId == trackId,
-                              self.playCommandGeneration == myPlayGen else {
-                            return
-                        }
-                        player.play()
-                        self.schedulePlayWatchdog(trackId: trackId, playGen: myPlayGen)
-                    }
-                }
-                self.scheduledPlayWorkItem = startWork
-                DispatchQueue.main.asyncAfter(deadline: fireAt, execute: startWork)
-            } else {
-                player.play()
-                self.schedulePlayWatchdog(trackId: trackId, playGen: myPlayGen)
-            }
+        if !isUsingFallback, audioFile != nil {
+            scheduleAudioEngineSegment(at: clampedTargetPos, delaySeconds: startDelaySeconds, trackId: trackId)
+            return
         }
 
-        if needsSeek {
-            if startDelaySeconds > 0.03 {
-                player.pause()
-            }
-            let targetCMTime = CMTime(seconds: clampedTargetPos, preferredTimescale: 600)
-            let tolerance = CMTime(seconds: 0.08, preferredTimescale: 600)
-            player.seek(to: targetCMTime, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
-                Task { @MainActor [weak self] in
-                    guard let self = self, self.playCommandGeneration == myPlayGen else { return }
-                    startPlaybackBlock()
+        // AVPlayer fallback path
+        if let player = fallbackPlayer {
+            player.volume = Float(globalVolume)
+            let cm = CMTime(seconds: clampedTargetPos, preferredTimescale: 600)
+            player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] _ in
+                Task { @MainActor [weak self, weak player] in
+                    guard let self = self,
+                          let player = player,
+                          self.isPlayingState,
+                          self.playCommandGeneration == myPlayGen else { return }
+                    if startDelaySeconds > 0.025 {
+                        player.pause()
+                        let work = DispatchWorkItem { [weak player, weak self] in
+                            Task { @MainActor [weak player, weak self] in
+                                guard let self = self, self.isPlayingState, self.playCommandGeneration == myPlayGen else { return }
+                                player?.play()
+                            }
+                        }
+                        self.scheduledPlayWorkItem = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int((startDelaySeconds * 1000.0).rounded())), execute: work)
+                    } else {
+                        player.play()
+                    }
                 }
             }
-        } else {
-            startPlaybackBlock()
         }
     }
 
-    private func schedulePlayWatchdog(trackId: String, playGen: UInt64) {
-        playWatchdogWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self = self,
-                      self.isPlayingState,
-                      self.currentTrackId == trackId,
-                      self.playCommandGeneration == playGen,
-                      let player = self.player,
-                      let item = self.playerItem,
-                      item.status == .readyToPlay else {
-                    return
-                }
-                // Sicherheitsnetz: Falls CoreAudio/AVPlayer nach Seek/Preroll bei rate == 0 stehen blieb, sofort anstoßen
-                if player.timeControlStatus == .paused || player.rate == 0.0 {
-                    self.configureAudioSession()
-                    player.play()
-                }
+    private func scheduleAudioEngineSegment(at positionSeconds: Double, delaySeconds: Double, trackId: String) {
+        guard let file = audioFile,
+              let node = playerNode,
+              let engine = audioEngine else { return }
+
+        let sampleRate = file.fileFormat.sampleRate
+        guard sampleRate > 0 else { return }
+
+        if !engine.isRunning {
+            do {
+                try engine.start()
+            } catch {
+                print("[JamAudioEngine] engine.start error: \(error)")
+                return
             }
         }
-        playWatchdogWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(350), execute: work)
+
+        let totalFrames = file.length
+        let startFrame = min(totalFrames, max(0, AVAudioFramePosition((positionSeconds * sampleRate).rounded())))
+        let remaining = totalFrames - startFrame
+        guard remaining > 64 else {
+            self.isPlayingState = false
+            self.lastReportedPositionSeconds = currentDurationSeconds
+            onPlaybackStateChanged?(false, currentDurationSeconds, currentDurationSeconds, true)
+            onTrackEnded?(trackId)
+            return
+        }
+
+        scheduleGen &+= 1
+        let capturedGen = scheduleGen
+        node.stop()
+        timePitchNode?.rate = 1.0
+        self.scheduledStartSeconds = Double(startFrame) / sampleRate
+
+        let avTime: AVAudioTime? = delaySeconds > 0.005
+            ? AVAudioTime(hostTime: Self.machHostTime(afterSeconds: delaySeconds))
+            : nil
+
+        node.scheduleSegment(
+            file,
+            startingFrame: startFrame,
+            frameCount: AVAudioFrameCount(remaining),
+            at: avTime,
+            completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self,
+                      self.scheduleGen == capturedGen,
+                      self.isPlayingState,
+                      self.currentTrackId == trackId else { return }
+                self.isPlayingState = false
+                self.lastReportedPositionSeconds = self.currentDurationSeconds
+                self.onPlaybackStateChanged?(false, self.currentDurationSeconds, self.currentDurationSeconds, true)
+                self.onTrackEnded?(trackId)
+            }
+        }
+
+        node.play()
     }
 
     public func schedulePause(
@@ -607,12 +834,13 @@ public final class JamAudioEngine {
         playCommandGeneration &+= 1
         self.currentNudgeMs = nudgeMs
 
-        let outputLatencyMs = currentOutputLatencyMs()
+        let outputLatencyMs = audioOutputEnabled ? currentOutputLatencyMs() : 0.0
+        let effectiveNudgeMs = audioOutputEnabled ? nudgeMs : 0.0
         let waitTimeMs = serverTimeToExecuteMs > 0
-            ? (serverTimeToExecuteMs - estimatedServerTimeMs) - outputLatencyMs + nudgeMs
+            ? (serverTimeToExecuteMs - estimatedServerTimeMs) - outputLatencyMs + effectiveNudgeMs
             : 0.0
 
-        if waitTimeMs > 25.0 && waitTimeMs < 5000.0 {
+        if waitTimeMs > 25.0 && waitTimeMs < 5000.0 && isPlayingState {
             let work = DispatchWorkItem { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.executePauseNow(positionSeconds: positionSeconds)
@@ -630,16 +858,15 @@ public final class JamAudioEngine {
         isPlayingState = false
         let clamped = clampPosition(positionSeconds)
         lastReportedPositionSeconds = clamped
+        anchorServerExecMs = 0.0
+        anchorPositionSeconds = clamped
 
-        if let player = player {
+        stopAudioNodes()
+        if let player = fallbackPlayer {
             player.pause()
-            if let item = playerItem, item.status == .readyToPlay {
-                let curPos = item.currentTime().seconds
-                if !curPos.isFinite || abs(curPos - clamped) > 0.35 {
-                    let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-                    let tol = CMTime(seconds: 0.08, preferredTimescale: 600)
-                    player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol)
-                }
+            if let item = fallbackItem, item.status == .readyToPlay {
+                let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+                player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
             }
         }
 
@@ -648,185 +875,187 @@ public final class JamAudioEngine {
 
     public func applyLiveNudge(totalNudgeMs: Double, deltaMs: Double) {
         self.currentNudgeMs = totalNudgeMs
-        guard isPlayingState, let player = player, playerItem?.status == .readyToPlay else { return }
+        guard isPlayingState, audioOutputEnabled else { return }
 
-        if abs(deltaMs) >= 40.0 {
+        if abs(deltaMs) >= 15.0 {
             let expected = clampPosition(expectedServerPositionNow())
-            let targetCM = CMTime(seconds: expected, preferredTimescale: 600)
-            let tol = CMTime(seconds: 0.05, preferredTimescale: 600)
-            player.seek(to: targetCM, toleranceBefore: tol, toleranceAfter: tol) { [weak self, weak player] _ in
-                Task { @MainActor [weak self, weak player] in
-                    guard let self = self, let player = player, self.isPlayingState else { return }
-                    player.play()
-                }
+            if !isUsingFallback, let tid = currentTrackId, audioFile != nil {
+                scheduleAudioEngineSegment(at: expected, delaySeconds: 0.0, trackId: tid)
+            } else if let player = fallbackPlayer {
+                let targetCM = CMTime(seconds: expected, preferredTimescale: 600)
+                player.seek(to: targetCM, toleranceBefore: .zero, toleranceAfter: .zero)
             }
         } else {
             performDriftCorrectionTick()
         }
     }
 
-    // MARK: - Continuous PLL Drift Lock (Ohne Ruckeln oder Neu-Buffering)
+    // MARK: - Drift-Abgleich & Progress Loop
 
     private func expectedServerPositionNow() -> Double {
+        guard anchorServerExecMs > 0 else {
+            return lastReportedPositionSeconds
+        }
         let serverNow = serverTimeProvider?() ?? (Date().timeIntervalSince1970 * 1000.0)
-        let outputLatencyMs = currentOutputLatencyMs()
-        let elapsedMs = (serverNow - anchorServerExecMs) - outputLatencyMs + currentNudgeMs
+        let outputLatencyMs = audioOutputEnabled ? currentOutputLatencyMs() : 0.0
+        let nudge = audioOutputEnabled ? currentNudgeMs : 0.0
+        let elapsedMs = (serverNow - anchorServerExecMs) - outputLatencyMs + nudge
         return max(0.0, anchorPositionSeconds + (elapsedMs / 1000.0))
+    }
+
+    private func startProgressLoop() {
+        stopProgressLoop()
+        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isPlayingState else { return }
+                let pos = self.currentPositionSeconds()
+                self.lastReportedPositionSeconds = pos
+
+                let nowUptime = ProcessInfo.processInfo.systemUptime * 1000.0
+                if self.audioOutputEnabled && nowUptime - self.lastDriftCheckUptimeMs >= 800.0 {
+                    self.lastDriftCheckUptimeMs = nowUptime
+                    self.performDriftCorrectionTick()
+                }
+
+                if nowUptime - self.lastPlaybackEmitUptimeMs >= 250.0 {
+                    self.lastPlaybackEmitUptimeMs = nowUptime
+                    self.onPlaybackStateChanged?(true, pos, self.currentDurationSeconds, false)
+                }
+            }
+        }
+    }
+
+    private func stopProgressLoop() {
+        progressTimer?.invalidate()
+        progressTimer = nil
     }
 
     private func performDriftCorrectionTick() {
         guard isPlayingState,
-              let player = player,
-              let item = playerItem,
-              item.status == .readyToPlay,
+              audioOutputEnabled,
               currentTrackId == lastAnchorTrackId,
               anchorServerExecMs > 0 else {
             return
         }
 
-        if player.timeControlStatus == .paused || player.rate == 0.0 {
-            player.play()
-            return
-        }
-
-        let actual = item.currentTime().seconds
-        guard actual.isFinite else { return }
+        let serverNow = serverTimeProvider?() ?? (Date().timeIntervalSince1970 * 1000.0)
+        if serverNow < anchorServerExecMs { return }
 
         let expected = expectedServerPositionNow()
         if currentDurationSeconds > 1.0 && expected >= currentDurationSeconds - 0.15 {
             return
         }
 
+        let actual = currentPositionSeconds()
         let driftSec = actual - expected
         let absDrift = abs(driftSec)
         let nowUptime = ProcessInfo.processInfo.systemUptime * 1000.0
 
-        if absDrift > 0.55 {
-            if nowUptime - lastHardSeekUptimeMs < 2500.0 {
-                return
-            }
-            lastHardSeekUptimeMs = nowUptime
-            let target = clampPosition(expected)
-            let cm = CMTime(seconds: target, preferredTimescale: 600)
-            let tol = CMTime(seconds: 0.08, preferredTimescale: 600)
-            player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { [weak self, weak player] _ in
-                Task { @MainActor [weak self, weak player] in
-                    guard let self = self, let player = player, self.isPlayingState else { return }
-                    player.play()
+        if !isUsingFallback, let tid = currentTrackId, audioFile != nil {
+            if absDrift > 0.25 {
+                if nowUptime - lastHardSeekUptimeMs < 1500.0 { return }
+                lastHardSeekUptimeMs = nowUptime
+                scheduleAudioEngineSegment(at: clampPosition(expected), delaySeconds: 0.0, trackId: tid)
+            } else if absDrift > 0.025 {
+                let targetRate: Float = driftSec > 0 ? 0.99 : 1.01
+                if abs((timePitchNode?.rate ?? 1.0) - targetRate) > 0.001 {
+                    timePitchNode?.rate = targetRate
                 }
+            } else if abs((timePitchNode?.rate ?? 1.0) - 1.0) > 0.001 {
+                timePitchNode?.rate = 1.0
             }
-        } else if absDrift > 0.025 {
-            let targetRate: Float = driftSec > 0 ? 0.985 : 1.015
-            if abs(player.rate - targetRate) > 0.002 {
-                player.rate = targetRate
-            }
-        } else {
-            if abs(player.rate - 1.0) > 0.002 {
+            return
+        }
+
+        if let player = fallbackPlayer, fallbackItem?.status == .readyToPlay {
+            if absDrift > 0.50 {
+                if nowUptime - lastHardSeekUptimeMs < 2500.0 { return }
+                lastHardSeekUptimeMs = nowUptime
+                let cm = CMTime(seconds: clampPosition(expected), preferredTimescale: 600)
+                player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+            } else if absDrift > 0.025 {
+                let targetRate: Float = driftSec > 0 ? 0.985 : 1.015
+                if abs(player.rate - targetRate) > 0.002 {
+                    player.rate = targetRate
+                }
+            } else if abs(player.rate - 1.0) > 0.002 {
                 player.rate = 1.0
             }
         }
     }
 
-    // MARK: - Observers & Lifecycle
-
-    private func setupTimeObserver(for targetPlayer: AVPlayer) {
-        if let tok = timeObserverToken {
-            targetPlayer.removeTimeObserver(tok)
-            timeObserverToken = nil
-        }
-
-        let interval = CMTime(seconds: 0.4, preferredTimescale: 600)
-        timeObserverToken = targetPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                let sec = time.seconds
-                guard sec.isFinite, sec >= 0 else { return }
-                self.lastReportedPositionSeconds = self.currentDurationSeconds > 0
-                    ? min(self.currentDurationSeconds, sec)
-                    : sec
-
-                if self.isPlayingState {
-                    self.performDriftCorrectionTick()
-                }
-
-                let nowUptime = ProcessInfo.processInfo.systemUptime * 1000.0
-                if nowUptime - self.lastPlaybackEmitUptimeMs >= 400.0 {
-                    self.lastPlaybackEmitUptimeMs = nowUptime
-                    self.onPlaybackStateChanged?(self.isPlayingState, self.lastReportedPositionSeconds, self.currentDurationSeconds, false)
-                }
-            }
+    private func recoverAudioEngineAfterRouteOrInterruption() {
+        configureAudioSession()
+        if !isUsingFallback, let tid = currentTrackId, audioFile != nil {
+            let expected = clampPosition(expectedServerPositionNow())
+            scheduleAudioEngineSegment(at: expected, delaySeconds: 0.0, trackId: tid)
+        } else if let player = fallbackPlayer {
+            player.play()
         }
     }
 
-    private func registerEndObservers(for item: AVPlayerItem) {
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleItemDidEnd),
-            name: .AVPlayerItemDidPlayToEndTime,
-            object: item
-        )
-    }
-
-    @objc private func handleItemDidEnd() {
-        Task { @MainActor [weak self] in
-            guard let self = self, self.isPlayingState, let tid = self.currentTrackId else { return }
-            self.isPlayingState = false
-            self.lastReportedPositionSeconds = self.currentDurationSeconds
-            self.onPlaybackStateChanged?(false, self.currentDurationSeconds, self.currentDurationSeconds, true)
-            self.onTrackEnded?(tid)
-        }
-    }
+    // MARK: - Cleanup
 
     public func stopAll() {
         loadGeneration &+= 1
         playCommandGeneration &+= 1
-        finishReadyContinuation(with: nil)
+        cancelActiveDownload()
         cancelScheduledPlay()
         cancelScheduledPause()
+        stopProgressLoop()
+        stopAudioNodes()
+        cleanupFallbackPlayer()
+        audioEngine?.stop()
         pendingPlayCommand = nil
-        cleanupItemObservers()
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
 
-        if let tok = timeObserverToken, let p = player {
-            p.removeTimeObserver(tok)
-            timeObserverToken = nil
-        }
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
-        playerItem = nil
-
+        audioFile = nil
+        audioFileFormat = nil
         currentTrackId = nil
+        currentStreamURLString = ""
         loadingTrackId = nil
         isItemReady = false
         isPlayingState = false
+        isUsingFallback = false
         lastReportedPositionSeconds = 0.0
         currentDurationSeconds = 0.0
+        scheduledStartSeconds = 0.0
         anchorServerExecMs = 0.0
         anchorPositionSeconds = 0.0
         lastAnchorTrackId = nil
     }
 
+    private func stopAudioNodes() {
+        scheduleGen &+= 1
+        playerNode?.stop()
+        timePitchNode?.rate = 1.0
+    }
+
+    private func cleanupFallbackPlayer() {
+        fallbackStatusObserver?.invalidate()
+        fallbackStatusObserver = nil
+        if let obs = fallbackEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            fallbackEndObserver = nil
+        }
+        fallbackPlayer?.pause()
+        fallbackPlayer?.replaceCurrentItem(with: nil)
+        fallbackPlayer = nil
+        fallbackItem = nil
+    }
+
+    private func cancelActiveDownload() {
+        activeDownloadTask?.cancel()
+        activeDownloadTask = nil
+    }
+
     private func cancelScheduledPlay() {
         scheduledPlayWorkItem?.cancel()
         scheduledPlayWorkItem = nil
-        playWatchdogWorkItem?.cancel()
-        playWatchdogWorkItem = nil
     }
 
     private func cancelScheduledPause() {
         scheduledPauseWorkItem?.cancel()
         scheduledPauseWorkItem = nil
-    }
-
-    private func cleanupItemObservers() {
-        itemStatusObserver?.invalidate()
-        itemStatusObserver = nil
-        itemDurationObserver?.invalidate()
-        itemDurationObserver = nil
-        itemRateObserver?.invalidate()
-        itemRateObserver = nil
     }
 
     private func clampPosition(_ sec: Double) -> Double {
@@ -860,13 +1089,16 @@ public final class JamAudioEngine {
 
         guard var comps = URLComponents(string: resolvedString) else { return nil }
         if comps.path.contains("/api/stream/") {
+            var items = comps.queryItems ?? []
+            if !items.contains(where: { $0.name.lowercased() == "format" }) {
+                items.append(URLQueryItem(name: "format", value: "mp4"))
+            }
             let prefersLow = forceLowQuality || PortNetworkFirewall.shared.effectiveAudioQuality == "low"
             if prefersLow {
-                var items = comps.queryItems ?? []
                 items.removeAll { $0.name.lowercased() == "quality" }
                 items.append(URLQueryItem(name: "quality", value: "low"))
-                comps.queryItems = items
             }
+            comps.queryItems = items
         }
         return comps.url
     }

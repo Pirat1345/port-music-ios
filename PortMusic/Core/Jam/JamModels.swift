@@ -58,6 +58,7 @@ public struct JamWSClientInfo: Codable, Identifiable, Equatable {
     public let loadedTrackId: String?
     public let nudgeMs: Double?
     public let compensationMs: Double?
+    public let audioEnabled: Bool?
 
     public var id: String { clientId }
 
@@ -70,6 +71,7 @@ public struct JamWSClientInfo: Codable, Identifiable, Equatable {
         case loadedTrackId = "loaded_track_id"
         case nudgeMs = "nudge_ms"
         case compensationMs = "compensation_ms"
+        case audioEnabled = "audio_enabled"
     }
 }
 
