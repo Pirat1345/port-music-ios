@@ -232,7 +232,7 @@ public struct LibraryCategoryDetailView: View {
                 self.tracks = offlineManager.allDownloadedTracks()
             }
         }
-        .sheet(isPresented: $showCreatePlaylistSheet) {
+        .portTranslucentPlaylistCover(isPresented: $showCreatePlaylistSheet) {
             CreatePlaylistSheet(serverURL: serverURL) { created in
                 PlaylistActivityStore.shared.markAdded(playlistId: created.id)
                 let adjusted = DiscoveryPlaylist(
@@ -250,7 +250,7 @@ public struct LibraryCategoryDetailView: View {
                 }
             }
         }
-        .sheet(isPresented: $showImportPlaylistSheet) {
+        .portTranslucentPlaylistCover(isPresented: $showImportPlaylistSheet) {
             ImportPlaylistSheet(serverURL: serverURL) { imported in
                 PlaylistActivityStore.shared.markAdded(playlistId: imported.id)
                 let adjusted = DiscoveryPlaylist(

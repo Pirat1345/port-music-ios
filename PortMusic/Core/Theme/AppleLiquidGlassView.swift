@@ -238,6 +238,55 @@ public extension View {
     }
 
     @ViewBuilder
+    func portLiquidGlassRoundedRect(cornerRadius: CGFloat = 28, interactive: Bool = false, enabled: Bool = true) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        #if compiler(>=6.2)
+        if enabled, #available(iOS 26.0, *) {
+            self
+                .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            self.background(
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(Color.black.opacity(0.28))
+                    shape.strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(0.22), location: 0.0),
+                                .init(color: Color.white.opacity(0.06), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.6
+                    )
+                }
+                .shadow(color: Color.black.opacity(0.32), radius: 20, x: 0, y: 10)
+            )
+        }
+        #else
+        self.background(
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(Color.black.opacity(0.28))
+                shape.strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(0.22), location: 0.0),
+                            .init(color: Color.white.opacity(0.06), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.6
+                )
+            }
+            .shadow(color: Color.black.opacity(0.32), radius: 20, x: 0, y: 10)
+        )
+        #endif
+    }
+
+    @ViewBuilder
     func portGlassEffectID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID, enabled: Bool = true) -> some View {
         #if compiler(>=6.2)
         if enabled, #available(iOS 26.0, *) {

@@ -112,6 +112,7 @@ public struct MainTabView: View {
 
     @State private var showFullscreenPlayer: Bool = false
     @State private var showUserProfileSheet: Bool = false
+    @State private var isKeyboardVisible: Bool = false
     @State private var homePath: [AppRoute] = []
     @State private var libraryPath: [AppRoute] = []
     @State private var radioPath: [AppRoute] = []
@@ -314,10 +315,11 @@ public struct MainTabView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, isMinimized ? minimizedBarBottomPadding : miniPlayerBottomPadding)
                 .scaleEffect(showFullscreenPlayer ? 0.94 : 1.0, anchor: .bottom)
-                .opacity(showFullscreenPlayer ? 0.0 : 1.0)
-                .allowsHitTesting(!showFullscreenPlayer)
+                .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
+                .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
                 .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isMinimized)
                 .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
+                .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
             }
 
             // ── Fullscreen Player Modal (Flüssiger Drag-to-Dismiss ohne TabView-Redraw) ──
@@ -397,6 +399,12 @@ public struct MainTabView: View {
             case .podcasts:
                 if podcastsPath.last != route { podcastsPath.append(route) }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isKeyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            isKeyboardVisible = false
         }
         .fullScreenCover(isPresented: .constant(false)) { EmptyView() }
     }

@@ -168,13 +168,13 @@ public struct LibraryView: View {
                 await refreshFavoritesOnly()
             }
         }
-        .sheet(isPresented: $showCreatePlaylistSheet) {
+        .portTranslucentPlaylistCover(isPresented: $showCreatePlaylistSheet) {
             CreatePlaylistSheet(serverURL: serverURL) { created in
                 PlaylistActivityStore.shared.markAdded(playlistId: created.id)
                 playlists.insert(created, at: 0)
             }
         }
-        .sheet(isPresented: $showImportPlaylistSheet) {
+        .portTranslucentPlaylistCover(isPresented: $showImportPlaylistSheet) {
             ImportPlaylistSheet(serverURL: serverURL) { imported in
                 PlaylistActivityStore.shared.markAdded(playlistId: imported.id)
                 playlists.insert(imported, at: 0)
