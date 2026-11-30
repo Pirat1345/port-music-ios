@@ -284,7 +284,8 @@ public struct FullscreenPlayerView: View {
 
                         Spacer(minLength: 0)
                     }
-                    .frame(width: leftWidth, maxHeight: .infinity)
+                    .frame(width: leftWidth)
+                    .frame(maxHeight: .infinity)
 
                     VStack(alignment: .leading, spacing: 0) {
                         if activePanel == .lyrics {
@@ -301,7 +302,8 @@ public struct FullscreenPlayerView: View {
         .padding(.leading, safeLeading)
         .padding(.trailing, safeTrailing)
         .padding(.bottom, safeBottom)
-        .frame(width: geo.size.width, maxHeight: .infinity, alignment: .top)
+        .frame(width: geo.size.width)
+        .frame(maxHeight: .infinity, alignment: .top)
         .transition(.opacity.combined(with: .scale(scale: 0.98)))
     }
 
