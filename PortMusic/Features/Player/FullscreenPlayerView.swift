@@ -58,10 +58,32 @@ public struct FullscreenPlayerView: View {
         self.onClose = onClose
     }
 
+    private var resolvedActivePanel: SidePanelMode {
+        if sidePanelMode != .none { return sidePanelMode }
+        if showLyrics { return .lyrics }
+        if showInlineQueue { return .queue }
+        return .none
+    }
+
+    private func toggleSidePanel(_ target: SidePanelMode) {
+        let next: SidePanelMode = (resolvedActivePanel == target) ? .none : target
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.84)) {
+            sidePanelMode = next
+            showLyrics = (next == .lyrics)
+            showInlineQueue = (next == .queue)
+            if next == .queue {
+                isQueueCompactHeaderCollapsed = false
+            }
+        }
+    }
+
     public var body: some View {
         GeometryReader { geo in
             let safeTop = geo.safeAreaInsets.top
+            let isLandscape = geo.size.width > geo.size.height
             let isTablet = (UIDevice.current.userInterfaceIdiom == .pad) && (geo.size.width >= 768)
+            let isPhoneLandscape = !isTablet && isLandscape
+            let activePanel = resolvedActivePanel
             let fullWidth = geo.size.width
             let fullHeight = geo.size.height
             let resolvedBackgroundCoverURL: URL? = {
@@ -71,6 +93,9 @@ public struct FullscreenPlayerView: View {
             }()
 
             let playerContent = ZStack(alignment: .top) {
+                Color(hex: "#121215")
+                    .frame(width: fullWidth, height: fullHeight)
+
                 FullscreenBackgroundLayer(
                     artwork: player.nowPlayingArtwork,
                     coverURL: resolvedBackgroundCoverURL,
@@ -80,10 +105,12 @@ public struct FullscreenPlayerView: View {
                 .equatable()
 
                 VStack(spacing: 0) {
-                    topBarSection(safeTop: safeTop, fullHeight: fullHeight)
+                    topBarSection(safeTop: safeTop, fullHeight: fullHeight, isLandscape: isPhoneLandscape)
 
-                    if isTablet && sidePanelMode != .none {
-                        tabletSplitLayout(geo: geo)
+                    if isTablet && activePanel != .none {
+                        tabletSplitLayout(geo: geo, activePanel: activePanel)
+                    } else if isPhoneLandscape {
+                        phoneLandscapeLayout(geo: geo, activePanel: activePanel)
                     } else if !isTablet && showLyrics {
                         phoneLyricsLayout(geo: geo)
                     } else if !isTablet && showInlineQueue {
@@ -92,14 +119,16 @@ public struct FullscreenPlayerView: View {
                         centeredPlayerLayout(geo: geo, isTablet: isTablet)
                     }
                 }
-                .frame(width: fullWidth)
+                .frame(width: fullWidth, height: fullHeight, alignment: .top)
             }
+            .frame(width: fullWidth, height: fullHeight)
+            .clipped()
 
             DraggablePlayerSheet(
                 fullWidth: fullWidth,
                 fullHeight: fullHeight,
-                restrictDragToTopBar: (!isTablet && (showInlineQueue || (showLyrics && !lyricsLines.isEmpty))),
-                safeTopArea: max(safeTop, deviceSafeTop),
+                restrictDragToTopBar: (!isTablet && (activePanel == .queue || (activePanel == .lyrics && !lyricsLines.isEmpty))),
+                restrictDragMaxY: isPhoneLandscape ? (safeTop + 44) : (max(safeTop, deviceSafeTop) + 130),
                 isSliderActive: isScrubbing || isAdjustingVolume,
                 dismissTrigger: dismissTrigger,
                 onDismiss: {
@@ -129,9 +158,9 @@ public struct FullscreenPlayerView: View {
     }
 
     // MARK: - Obere Kopfleiste (Drag-Griff zentriert zum Herunterziehen)
-    private func topBarSection(safeTop: CGFloat, fullHeight: CGFloat) -> some View {
-        let effectiveSafeTop = max(safeTop, deviceSafeTop)
-        let topDistance = effectiveSafeTop + 8
+    private func topBarSection(safeTop: CGFloat, fullHeight: CGFloat, isLandscape: Bool = false) -> some View {
+        let effectiveSafeTop = isLandscape ? safeTop : max(safeTop, deviceSafeTop)
+        let topDistance = effectiveSafeTop + (isLandscape ? 6 : 8)
 
         return VStack(spacing: 0) {
             Color.clear
@@ -139,8 +168,8 @@ public struct FullscreenPlayerView: View {
 
             // Zentrierter Drag-Griff (Pill Handle) - Antippen schließt, Ziehen folgt flüssig der Hand
             pullDownHandle
-                .padding(.top, 4)
-                .padding(.bottom, 14)
+                .padding(.top, isLandscape ? 2 : 4)
+                .padding(.bottom, isLandscape ? 6 : 14)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     dismissTrigger += 1
@@ -170,8 +199,114 @@ public struct FullscreenPlayerView: View {
             .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
     }
 
+    // MARK: - IPHONE LANDSCAPE LAYOUT (Big Picture & Apple Music 2-Spalten Split)
+    private func phoneLandscapeLayout(geo: GeometryProxy, activePanel: SidePanelMode) -> some View {
+        let safeLeading = max(geo.safeAreaInsets.leading, 20)
+        let safeTrailing = max(geo.safeAreaInsets.trailing, 20)
+        let safeBottom = max(geo.safeAreaInsets.bottom, 12)
+        let topBarHeight = geo.safeAreaInsets.top + 19
+        let availHeight = max(220, geo.size.height - topBarHeight - safeBottom)
+        let availWidth = max(320, geo.size.width - safeLeading - safeTrailing)
+        let compact = availHeight < 350
+
+        return Group {
+            if activePanel == .none {
+                let columnGap = min(36, availWidth * 0.045)
+                let artSize = min(availHeight * 0.88, availWidth * 0.42, 320)
+                let controlsWidth = min(430, max(260, availWidth - artSize - columnGap))
+                let stackSpacing = min(14, max(6, availHeight * 0.026))
+
+                HStack(alignment: .center, spacing: columnGap) {
+                    artworkSection(maxSize: artSize)
+
+                    VStack(spacing: stackSpacing) {
+                        trackInfoSection
+                        scrubberContent(fixedWidth: controlsWidth)
+                        playbackControlsContent(compact: compact)
+                        volumeSliderSection
+                        bottomActionRow
+                    }
+                    .frame(width: controlsWidth)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else {
+                let columnGap = min(30, availWidth * 0.038)
+                let leftWidth = min(max(280, availWidth * 0.43), 380)
+                let miniArt = min(max(64, availHeight * 0.24), 92)
+                let stackSpacing: CGFloat = availHeight < 340 ? 7 : 10
+
+                HStack(alignment: .top, spacing: columnGap) {
+                    VStack(spacing: stackSpacing) {
+                        Spacer(minLength: 0)
+
+                        HStack(alignment: .center, spacing: 12) {
+                            artworkSection(maxSize: miniArt)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(player.currentTrack?.title ?? "Kein Titel")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+
+                                Button(action: navigateToCurrentArtist) {
+                                    HStack(spacing: 4) {
+                                        Text(player.currentTrack?.artist ?? "Unbekannter Interpret")
+                                            .font(.system(size: 14, weight: .regular))
+                                            .foregroundColor(Color.white.opacity(0.75))
+                                            .lineLimit(1)
+                                        if let cur = player.currentTrack, !cur.isLive, !cur.artist.isEmpty, cur.artist.lowercased() != "unbekannter interpret" {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundColor(Color.white.opacity(0.45))
+                                        }
+                                    }
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                            }
+
+                            Spacer(minLength: 4)
+
+                            trackActionCircleButtons
+                        }
+                        .frame(width: leftWidth)
+
+                        scrubberContent(fixedWidth: leftWidth)
+                            .frame(width: leftWidth)
+
+                        playbackControlsContent(compact: true)
+                            .frame(width: leftWidth)
+
+                        volumeSliderSection
+                            .frame(width: leftWidth)
+
+                        bottomActionRow
+                            .frame(width: leftWidth)
+
+                        Spacer(minLength: 0)
+                    }
+                    .frame(width: leftWidth, maxHeight: .infinity)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        if activePanel == .lyrics {
+                            tabletLyricsColumn
+                        } else if activePanel == .queue {
+                            tabletQueueColumn
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(.leading, safeLeading)
+        .padding(.trailing, safeTrailing)
+        .padding(.bottom, safeBottom)
+        .frame(width: geo.size.width, maxHeight: .infinity, alignment: .top)
+        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+    }
+
     // MARK: - TABLET / IPAD 2-SPALTEN LAYOUT (Wenn Lyrics oder Warteschlange aktiv)
-    private func tabletSplitLayout(geo: GeometryProxy) -> some View {
+    private func tabletSplitLayout(geo: GeometryProxy, activePanel: SidePanelMode) -> some View {
         HStack(alignment: .center, spacing: min(56, geo.size.width * 0.06)) {
             // LINKE SPALTE: Cover-Artwork & Bedienelemente
             VStack(spacing: 20) {
@@ -192,7 +327,7 @@ public struct FullscreenPlayerView: View {
                 // Lautstärke-Regler
                 volumeSliderSection
 
-                // Untere Aktionen (Lyrics, AirPlay, Shuffle, Repeat, Queue)
+                // Untere Aktionszeile (Lyrics, AirPlay, Shuffle, Repeat, Queue)
                 bottomActionRow
 
                 Spacer(minLength: 12)
@@ -201,9 +336,9 @@ public struct FullscreenPlayerView: View {
 
             // RECHTE SPALTE: Synchronisierte Karaoke Lyrics oder Warteschlange
             VStack(alignment: .leading, spacing: 0) {
-                if sidePanelMode == .lyrics {
+                if activePanel == .lyrics {
                     tabletLyricsColumn
-                } else if sidePanelMode == .queue {
+                } else if activePanel == .queue {
                     tabletQueueColumn
                 }
             }
@@ -238,9 +373,7 @@ public struct FullscreenPlayerView: View {
                 Spacer()
 
                 Button(action: {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        showLyrics = false
-                    }
+                    toggleSidePanel(.lyrics)
                 }) {
                     Image(systemName: "quote.bubble.fill")
                         .font(.system(size: 20, weight: .semibold))
@@ -747,7 +880,14 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Playback Controls (Exakt wie im Screenshot media_1794856506477_d5bf729e.jpg)
     public var playbackControlsSection: some View {
-        HStack(spacing: 0) {
+        playbackControlsContent(compact: false)
+    }
+
+    private func playbackControlsContent(compact: Bool) -> some View {
+        let skipSize: CGFloat = compact ? 23 : 28
+        let playSize: CGFloat = compact ? 34 : 42
+
+        return HStack(spacing: 0) {
             // 1. Vorheriger Song (|◀◀ wie im Screenshot)
             Button(action: {
                 let generator = UIImpactFeedbackGenerator(style: .light)
@@ -755,7 +895,7 @@ public struct FullscreenPlayerView: View {
                 player.previous(serverURL: serverURL)
             }) {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
             }
@@ -771,10 +911,10 @@ public struct FullscreenPlayerView: View {
                     if player.isBuffering {
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            .scaleEffect(1.2)
+                            .scaleEffect(compact ? 1.05 : 1.2)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 42, weight: .bold))
+                            .font(.system(size: playSize, weight: .bold))
                             .foregroundColor(.white)
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
@@ -791,21 +931,22 @@ public struct FullscreenPlayerView: View {
                 player.next(serverURL: serverURL)
             }) {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(PlainButtonStyle())
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
+        .padding(.vertical, compact ? 2 : 4)
     }
 
     // MARK: - Untere Aktionsleiste (Apple Music: Lyrics, AirPlay, Queue)
     public var bottomActionRow: some View {
         let isLive = (player.currentTrack?.isLive == true)
-        let isLyricsActive = !isLive && (showLyrics || sidePanelMode == .lyrics)
-        let isQueueActive = (showInlineQueue || sidePanelMode == .queue)
+        let activePanel = resolvedActivePanel
+        let isLyricsActive = !isLive && activePanel == .lyrics
+        let isQueueActive = activePanel == .queue
 
         return HStack(spacing: 0) {
             // 1. Lyrics Toggle (quote.bubble)
@@ -813,14 +954,7 @@ public struct FullscreenPlayerView: View {
                 guard !isLive else { return }
                 let generator = UIImpactFeedbackGenerator(style: .light)
                 generator.impactOccurred()
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.84)) {
-                    if (UIDevice.current.userInterfaceIdiom == .pad) {
-                        sidePanelMode = (sidePanelMode == .lyrics) ? .none : .lyrics
-                    } else {
-                        showInlineQueue = false
-                        showLyrics.toggle()
-                    }
-                }
+                toggleSidePanel(.lyrics)
             }) {
                 Image(systemName: isLyricsActive ? "quote.bubble.fill" : "quote.bubble")
                     .font(.system(size: 19, weight: .semibold))
@@ -844,15 +978,7 @@ public struct FullscreenPlayerView: View {
             Button(action: {
                 let generator = UIImpactFeedbackGenerator(style: .light)
                 generator.impactOccurred()
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.84)) {
-                    if (UIDevice.current.userInterfaceIdiom == .pad) {
-                        sidePanelMode = (sidePanelMode == .queue) ? .none : .queue
-                    } else {
-                        showLyrics = false
-                        isQueueCompactHeaderCollapsed = false
-                        showInlineQueue.toggle()
-                    }
-                }
+                toggleSidePanel(.queue)
             }) {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 19, weight: .semibold))
@@ -951,13 +1077,15 @@ public struct FullscreenPlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Tablet Rechte Spalte: Warteschlange
+    // MARK: - Tablet / Landscape Rechte Spalte: Warteschlange
     private var tabletQueueColumn: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Warteschlange")
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 19, weight: .bold))
                 .foregroundColor(.white)
-                .padding(.top, 10)
+                .padding(.top, 4)
+
+            queueFourActionPills
 
             if player.queue.isEmpty {
                 VStack(spacing: 12) {
@@ -971,11 +1099,12 @@ public struct FullscreenPlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(spacing: 8) {
                         ForEach(Array(player.queue.enumerated()), id: \.offset) { index, item in
                             let isCurrent = (index == player.queueIndex)
                             Button(action: {
-                                player.play(track: item, from: player.queue)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                player.play(track: item, from: player.queue, serverURL: serverURL)
                             }) {
                                 HStack(spacing: 12) {
                                     ZStack {
@@ -983,7 +1112,8 @@ public struct FullscreenPlayerView: View {
                                             .fill(Color.white.opacity(0.08))
                                             .frame(width: 44, height: 44)
 
-                                        let resolved = resolveCoverURL(item.coverUrl, serverURL: serverURL)
+                                        let localCover = offlineManager.localCoverFileURL(for: item.id)
+                                        let resolved = localCover ?? resolveCoverURL(item.coverUrl, serverURL: serverURL)
                                         PortCachedAsyncImage(url: resolved) { img in
                                             img.resizable().aspectRatio(contentMode: .fill)
                                                 .frame(width: 44, height: 44)
@@ -1022,7 +1152,7 @@ public struct FullscreenPlayerView: View {
                             .buttonStyle(PlainButtonStyle())
                         }
                     }
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 6)
                 }
             }
         }
@@ -1238,7 +1368,7 @@ private struct DraggablePlayerSheet<Content: View>: View {
     let fullWidth: CGFloat
     let fullHeight: CGFloat
     let restrictDragToTopBar: Bool
-    let safeTopArea: CGFloat
+    let restrictDragMaxY: CGFloat
     let isSliderActive: Bool
     let dismissTrigger: Int
     let onDismiss: () -> Void
@@ -1299,7 +1429,7 @@ private struct DraggablePlayerSheet<Content: View>: View {
                     let dy = val.translation.height
 
                     if axisLock == .undecided {
-                        if restrictDragToTopBar && val.startLocation.y > (safeTopArea + 130) {
+                        if restrictDragToTopBar && val.startLocation.y > restrictDragMaxY {
                             axisLock = .ignored
                             return
                         }

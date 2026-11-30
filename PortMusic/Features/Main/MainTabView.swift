@@ -141,11 +141,11 @@ public struct MainTabView: View {
                             }
                         }
                         .tag(tab)
-                        .toolbar(isMinimized ? .hidden : .visible, for: .tabBar)
+                        .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
                 }
             }
             .id("main_tabview_\(customTabsRaw)_\(iconsOnly)")
-            .toolbar(isMinimized ? .hidden : .visible, for: .tabBar)
+            .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
             .background(
                 TabBarLongPressModifier(
                     tabsKey: "\(customTabsRaw)_\(iconsOnly)",
