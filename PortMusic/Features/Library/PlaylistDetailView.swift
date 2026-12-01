@@ -107,20 +107,35 @@ public struct PlaylistDetailView: View {
                 .ignoresSafeArea()
 
             // Dynamic Ambient Backdrop Gradient
-            VStack {
-                LinearGradient(
+            if isDesktopSidebarMode {
+                // Auf dem iPad weich hinter dem Cover zentriert, sodass Oberkante & Sidebar-Rand nahtlos schwarz bleiben
+                RadialGradient(
                     gradient: Gradient(colors: [
-                        Color(hex: "#1e1e24").opacity(0.85),
-                        Color(hex: "#121216").opacity(0.40),
+                        Color(hex: "#272730").opacity(0.68),
+                        Color(hex: "#16161c").opacity(0.26),
                         Color.clear
                     ]),
-                    startPoint: .top,
-                    endPoint: .bottom
+                    center: UnitPoint(x: 0.5, y: 0.24),
+                    startRadius: 16,
+                    endRadius: 340
                 )
-                .frame(height: 380)
-                .ignoresSafeArea(edges: .top)
+                .ignoresSafeArea()
+            } else {
+                VStack {
+                    LinearGradient(
+                        gradient: Gradient(colors: [
+                            Color(hex: "#1e1e24").opacity(0.85),
+                            Color(hex: "#121216").opacity(0.40),
+                            Color.clear
+                        ]),
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 380)
+                    .ignoresSafeArea(edges: .top)
 
-                Spacer()
+                    Spacer()
+                }
             }
 
             ScrollView(showsIndicators: false) {
@@ -146,6 +161,7 @@ public struct PlaylistDetailView: View {
                     Spacer(minLength: bottomReserveHeight)
                 }
             }
+            .portScrollEdgeEffectSoftTop()
             .refreshable {
                 await loadPlaylistData()
             }
@@ -159,7 +175,6 @@ public struct PlaylistDetailView: View {
         )
         .preferredColorScheme(.dark)
         .tint(.white)
-        .background(PortAmbientTagView(spec: .playlist(id: playlistId)))
         .task {
             await loadPlaylistData()
         }

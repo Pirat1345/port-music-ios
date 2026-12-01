@@ -14,6 +14,8 @@ public enum LikedSongsSortMode: String, CaseIterable, Identifiable {
 public struct LikedSongsView: View {
     public let serverURL: String
 
+    @Environment(\.portIsDesktopSidebarMode) private var isDesktopSidebarMode
+    @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @State private var favorites: [Track] = []
@@ -108,20 +110,34 @@ public struct LikedSongsView: View {
                 .ignoresSafeArea()
 
             // Soft Ambient Top Backdrop
-            VStack {
-                LinearGradient(
+            if isDesktopSidebarMode {
+                RadialGradient(
                     gradient: Gradient(colors: [
-                        Color(hex: "#450af5").opacity(0.45),
-                        Color(hex: "#8e8ee5").opacity(0.18),
+                        Color(hex: "#450af5").opacity(0.44),
+                        Color(hex: "#8e8ee5").opacity(0.16),
                         Color.clear
                     ]),
-                    startPoint: .top,
-                    endPoint: .bottom
+                    center: UnitPoint(x: 0.5, y: 0.24),
+                    startRadius: 16,
+                    endRadius: 340
                 )
-                .frame(height: 380)
-                .ignoresSafeArea(edges: .top)
+                .ignoresSafeArea()
+            } else {
+                VStack {
+                    LinearGradient(
+                        gradient: Gradient(colors: [
+                            Color(hex: "#450af5").opacity(0.45),
+                            Color(hex: "#8e8ee5").opacity(0.18),
+                            Color.clear
+                        ]),
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 380)
+                    .ignoresSafeArea(edges: .top)
 
-                Spacer()
+                    Spacer()
+                }
             }
 
             ScrollView(showsIndicators: false) {
@@ -132,15 +148,17 @@ public struct LikedSongsView: View {
 
                     // ── ACTION BAR (Play All, Shuffle, Sort, Search) ──
                     actionBarSection
+                        .frame(maxWidth: (isDesktopSidebarMode || UIDevice.current.userInterfaceIdiom == .pad) ? 480 : .infinity)
                         .padding(.horizontal, 20)
 
                     // ── TRACKLIST ──
                     tracklistSection
 
                     // Spacer fuer Minibar
-                    Spacer(minLength: 120)
+                    Spacer(minLength: bottomReserveHeight)
                 }
             }
+            .portScrollEdgeEffectSoftTop()
             .refreshable {
                 await loadFavorites()
             }
@@ -149,7 +167,6 @@ public struct LikedSongsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
         .tint(.white)
-        .background(PortAmbientTagView(spec: .likedSongs))
         .task {
             await loadFavorites()
         }

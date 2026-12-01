@@ -104,6 +104,7 @@ public struct AlbumDetailView: View {
                     Spacer(minLength: bottomReserveHeight)
                 }
             }
+            .portScrollEdgeEffectSoftTop()
             .refreshable {
                 await loadAlbumData()
             }

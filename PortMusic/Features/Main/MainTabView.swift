@@ -220,10 +220,7 @@ public struct MainTabView: View {
                     }
                     .frame(width: rootGeo.size.width, height: rootGeo.size.height)
                     .clipped()
-                    .background(
-                        DesktopAmbientBackdropView(initialSpec: activeTabAmbientSpec)
-                            .ignoresSafeArea()
-                    )
+                    .background(Color.black.ignoresSafeArea())
                 } else {
                     // ── Kompakte Ansicht (iPhone & kleines iPad-Fenster / Split View) ──
                     TabView(selection: $activeLiquidTab) {
@@ -508,10 +505,6 @@ public struct MainTabView: View {
                 targetItem = .search
             }
             selectedTab = targetItem
-            PortWindowLayoutState.shared.syncAmbient(spec: activeTabAmbientSpec, animated: true)
-        }
-        .onChange(of: activeTabAmbientKey) { _ in
-            PortWindowLayoutState.shared.pendingRouteAmbientSpec = activeTabAmbientSpec
         }
         .preferredColorScheme(.dark)
         .tint(.white)
@@ -563,31 +556,6 @@ public struct MainTabView: View {
             return measuredTabBarTopFromBottom + 8
         }
         return isPad ? (max(safeBottom, 16) + 66) : miniPlayerBottomPadding
-    }
-
-    private var activeTopRoute: AppRoute? {
-        switch activeLiquidTab {
-        case .home: return homePath.last
-        case .library: return libraryPath.last
-        case .radio: return radioPath.last
-        case .search: return searchPath.last
-        case .podcasts: return podcastsPath.last
-        }
-    }
-
-    private var activeTabAmbientSpec: PortAmbientSpec? {
-        switch activeTopRoute {
-        case .playlist(let id, _, _):
-            return .playlist(id: id)
-        case .likedSongs:
-            return .likedSongs
-        default:
-            return nil
-        }
-    }
-
-    private var activeTabAmbientKey: String {
-        activeTabAmbientSpec?.id ?? ""
     }
 
     private func popTabToRoot(_ tab: LiquidTabID) {
