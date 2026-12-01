@@ -4,9 +4,18 @@ public struct HomeView: View {
     public let serverURL: String
     public let user: UserProfile
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.portIsDesktopSidebarMode) private var isDesktopSidebarMode
+    @Environment(\.portExtraTopInset) private var extraTopInset
+    @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
+
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
+
+    private var isPhoneLandscape: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && verticalSizeClass == .compact
+    }
 
     @State private var discovery: DiscoveryHomeResponse? = nil
     @State private var cachedShelves: DeduplicatedResult? = nil
@@ -51,25 +60,33 @@ public struct HomeView: View {
     }
 
     public var body: some View {
+        let scrollHeaderWithContent = isPhoneLandscape || isDesktopSidebarMode
+
         ZStack {
             // Reines Schwarz (#000000) wie auf der Webseite
             Color.black
                 .ignoresSafeArea()
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 32) {
+                VStack(alignment: .leading, spacing: isPhoneLandscape ? 20 : 32) {
+                    if scrollHeaderWithContent {
+                        topGreetingHeader(scrolling: true)
+                    }
+
                     mainContentBody
 
                     // Ausreichend Abstand am unteren Rand fuer MiniPlayer & TabBar
-                    Spacer(minLength: 160)
+                    Spacer(minLength: bottomReserveHeight)
                 }
-                .padding(.top, 8)
+                .padding(.top, scrollHeaderWithContent ? 4 : 8)
             }
             .refreshable {
                 await loadHomeData()
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                topGreetingHeader
+                if !scrollHeaderWithContent {
+                    topGreetingHeader(scrolling: false)
+                }
             }
             .ignoresSafeArea(edges: .bottom)
         }
@@ -212,49 +229,57 @@ public struct HomeView: View {
         }
     }
 
-    // MARK: - Header (Sticky Top-Bar & Liquid-Glass Avatar-Button passend zu Suche & Bibliothek)
-    private var topGreetingHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
+    // MARK: - Header (Sticky Top-Bar im Hochformat, sauber mitscrollend im Landscape & Desktop)
+    private func topGreetingHeader(scrolling: Bool) -> some View {
+        let compactHeader = isPhoneLandscape
+
+        return HStack(alignment: .center, spacing: 12) {
             Text(greeting)
-                .font(.system(size: 32, weight: .bold))
+                .font(.system(size: compactHeader ? 24 : 32, weight: .bold))
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
 
             Spacer()
 
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                showSettingsSheet = true
-            } label: {
-                PortUserAvatarView(
-                    rawAvatar: activeProfileUser.avatar,
-                    username: activeProfileUser.username,
-                    serverURL: serverURL,
-                    size: 36
-                )
-                .clipShape(Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .portLiquidGlassCircle(interactive: true)
+            if !isDesktopSidebarMode {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showSettingsSheet = true
+                } label: {
+                    PortUserAvatarView(
+                        rawAvatar: activeProfileUser.avatar,
+                        username: activeProfileUser.username,
+                        serverURL: serverURL,
+                        size: compactHeader ? 32 : 36
+                    )
+                    .clipShape(Circle())
+                    .frame(width: compactHeader ? 38 : 44, height: compactHeader ? 38 : 44)
+                    .contentShape(Circle())
+                    .portLiquidGlassCircle(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Benutzerprofil")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Benutzerprofil")
         }
         .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, (scrolling ? 6 : 10) + extraTopInset)
+        .padding(.bottom, compactHeader ? 4 : 12)
         .background(
-            LinearGradient(
-                stops: [
-                    .init(color: Color.black, location: 0.0),
-                    .init(color: Color.black.opacity(0.92), location: 0.78),
-                    .init(color: Color.black.opacity(0.0), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .top)
+            Group {
+                if !scrolling {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black, location: 0.0),
+                            .init(color: Color.black.opacity(0.92), location: 0.78),
+                            .init(color: Color.black.opacity(0.0), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .top)
+                }
+            }
         )
     }
 
@@ -408,7 +433,12 @@ public struct HomeView: View {
         }
     }
 
-    // MARK: - Shelf 0: Schnellzugriff (Kompaktes 2-Spalten-Grid wie Web)
+    // MARK: - Shelf 0: Schnellzugriff (2 Spalten Hochformat, 3 Spalten Landscape, 4 Spalten iPad Desktop)
+    private var quickAccessColumns: [GridItem] {
+        let count = isDesktopSidebarMode ? 4 : (isPhoneLandscape ? 3 : 2)
+        return Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+    }
+
     private var quickAccessGridSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Schnellzugriff")
@@ -417,10 +447,7 @@ public struct HomeView: View {
                 .padding(.horizontal, 20)
 
             LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10)
-                ],
+                columns: quickAccessColumns,
                 spacing: 10
             ) {
                 if !userFavorites.isEmpty {

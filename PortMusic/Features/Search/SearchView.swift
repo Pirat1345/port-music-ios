@@ -6,6 +6,14 @@ public struct SearchView: View {
 
     @Environment(\.presentationMode) private var presentationMode
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.portIsDesktopSidebarMode) private var isDesktopSidebarMode
+    @Environment(\.portExtraTopInset) private var extraTopInset
+    @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
+
+    private var isPhoneLandscape: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && verticalSizeClass == .compact
+    }
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
@@ -168,11 +176,11 @@ public struct SearchView: View {
                 searchTopHeaderBar
 
                 Section {
-                    VStack(alignment: .leading, spacing: 26) {
+                    VStack(alignment: .leading, spacing: isPhoneLandscape ? 18 : 26) {
                         idleDiscoverView
 
                         // Abstand fuer MiniPlayer & TabBar
-                        Spacer(minLength: 160)
+                        Spacer(minLength: bottomReserveHeight)
                     }
                     .padding(.top, 10)
                 } header: {
@@ -220,7 +228,8 @@ public struct SearchView: View {
                             }
                         }
 
-                        Spacer(minLength: 160)
+                        // Abstand fuer MiniPlayer & TabBar
+                        Spacer(minLength: bottomReserveHeight)
                     }
                 }
                 .portScrollEdgeEffectSoftTop()
@@ -230,7 +239,7 @@ public struct SearchView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             activeSearchTopControls
                 .padding(.horizontal, 20)
-                .padding(.top, 6)
+                .padding(.top, 6 + extraTopInset)
                 .padding(.bottom, 10)
         }
         .ignoresSafeArea(.container, edges: .bottom)
@@ -276,33 +285,35 @@ public struct SearchView: View {
     private var searchTopHeaderBar: some View {
         HStack(alignment: .center, spacing: 12) {
             Text("Suche")
-                .font(.system(size: 32, weight: .bold))
+                .font(.system(size: isPhoneLandscape ? 24 : 32, weight: .bold))
                 .foregroundColor(.white)
                 .lineLimit(1)
 
             Spacer()
 
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                showSettingsSheet = true
-            } label: {
-                PortUserAvatarView(
-                    rawAvatar: activeProfileUser.avatar,
-                    username: activeProfileUser.username,
-                    serverURL: serverURL,
-                    size: 36
-                )
-                .clipShape(Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .portLiquidGlassCircle(interactive: true)
+            if !isDesktopSidebarMode {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showSettingsSheet = true
+                } label: {
+                    PortUserAvatarView(
+                        rawAvatar: activeProfileUser.avatar,
+                        username: activeProfileUser.username,
+                        serverURL: serverURL,
+                        size: isPhoneLandscape ? 32 : 36
+                    )
+                    .clipShape(Circle())
+                    .frame(width: isPhoneLandscape ? 38 : 44, height: isPhoneLandscape ? 38 : 44)
+                    .contentShape(Circle())
+                    .portLiquidGlassCircle(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Benutzerprofil")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Benutzerprofil")
         }
         .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 10)
+        .padding(.top, (isPhoneLandscape ? 6 : 10) + extraTopInset)
+        .padding(.bottom, isPhoneLandscape ? 4 : 10)
     }
 
     private var pinnedIdleSearchBarHeader: some View {
@@ -554,18 +565,12 @@ public struct SearchView: View {
 
     // MARK: - Browse Categories Section
     private var categoryGridColumns: [GridItem] {
-        if UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular {
-            return [
-                GridItem(.flexible(), spacing: 14),
-                GridItem(.flexible(), spacing: 14),
-                GridItem(.flexible(), spacing: 14),
-                GridItem(.flexible(), spacing: 14)
-            ]
+        if isDesktopSidebarMode || (UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular) {
+            return Array(repeating: GridItem(.flexible(), spacing: 14), count: 4)
+        } else if isPhoneLandscape {
+            return Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
         } else {
-            return [
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12)
-            ]
+            return Array(repeating: GridItem(.flexible(), spacing: 12), count: 2)
         }
     }
 

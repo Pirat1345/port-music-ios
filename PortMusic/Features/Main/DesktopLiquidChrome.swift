@@ -1,0 +1,701 @@
+import SwiftUI
+import UIKit
+
+// MARK: - iPad Desktop Liquid Glass Sidebar (Web-UI-Struktur im Apple-Liquid-Glass-Stil)
+
+public struct DesktopLiquidSidebarView: View {
+    public let serverURL: String
+    public let user: UserProfile
+    public let tabs: [LiquidTabID]
+    public let activeTab: LiquidTabID
+    public let topExtraInset: CGFloat
+    public let onSelectTab: (LiquidTabID) -> Void
+    public let onNavigateRoute: (AppRoute) -> Void
+    public let onOpenProfile: () -> Void
+    public let onOpenNavbarSettings: () -> Void
+
+    @ObservedObject private var session = SessionManager.shared
+    @ObservedObject private var favoritesManager = FavoritesManager.shared
+    @ObservedObject private var offlineManager = OfflineDownloadManager.shared
+
+    @State private var collections = LibraryCollectionsData()
+    @State private var hasLoadedCollections: Bool = false
+    @State private var showCreatePlaylistModal: Bool = false
+    @State private var showImportPlaylistModal: Bool = false
+
+    private var activeUser: UserProfile {
+        session.currentUser ?? user
+    }
+
+    private var pinnedPlaylistItems: [DiscoveryPlaylist] {
+        let byId = Dictionary(collections.playlists.map { ($0.id, $0) }, uniquingKeysWithValues: { first, _ in first })
+        let explicitlyPinned = collections.pinnedPlaylists.compactMap { byId[$0] }
+        if !explicitlyPinned.isEmpty {
+            return explicitlyPinned
+        }
+        return Array(collections.playlists.prefix(6))
+    }
+
+    private var pinnedFolderItems: [LibraryFolder] {
+        let byId = Dictionary(collections.folders.map { ($0.id, $0) }, uniquingKeysWithValues: { first, _ in first })
+        return collections.pinnedFolders.compactMap { byId[$0] }
+    }
+
+    private var favoriteCount: Int {
+        max(collections.favorites.count, favoritesManager.favoritedTrackIds.count)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Markenkopf (PortLogo + Titel)
+            HStack(spacing: 10) {
+                Image("PortLogo")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 26, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                Text("Port Music")
+                    .font(.system(size: 17.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16 + topExtraInset)
+            .padding(.bottom, 14)
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button(action: onOpenNavbarSettings) {
+                    Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
+                }
+            }
+
+            // Hauptnavigation (Startseite, Bibliothek, Suche, Radio, Podcasts)
+            VStack(spacing: 4) {
+                ForEach(tabs) { tab in
+                    let isSelected = (activeTab == tab)
+                    Button {
+                        onSelectTab(tab)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: tab.iconName(isSelected: isSelected))
+                                .font(.system(size: 16, weight: isSelected ? .bold : .medium))
+                                .foregroundColor(isSelected ? .white : Color.white.opacity(0.68))
+                                .frame(width: 22)
+
+                            Text(tab.title)
+                                .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? .white : Color.white.opacity(0.72))
+                                .lineLimit(1)
+
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(
+                            Capsule()
+                                .fill(Color.white.opacity(isSelected ? 0.14 : 0.0))
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            }
+            .padding(.horizontal, 10)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.6)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+            // Angepinnte Sammlungen (wie in der Desktop-Web-UI)
+            HStack(spacing: 6) {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.50))
+
+                Text("Angepinnt")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.55))
+
+                Spacer()
+
+                Menu {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showCreatePlaylistModal = true
+                    } label: {
+                        Label("Neue Playlist", systemImage: "music.note.list")
+                    }
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showImportPlaylistModal = true
+                    } label: {
+                        Label("Playlist importieren", systemImage: "square.and.arrow.down")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(Color.white.opacity(0.65))
+                        .frame(width: 26, height: 26)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 4) {
+                    // Lieblingssongs immer direkt griffbereit
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onNavigateRoute(.likedSongs)
+                    } label: {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                LinearGradient(
+                                    colors: [Color(hex: "#6366f1"), Color(hex: "#a855f7")],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                Image(systemName: "heart.fill")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(.white)
+                            }
+                            .frame(width: 34, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text("Lieblingssongs")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                Text("Playlist · \(favoriteCount) Songs")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(Color.white.opacity(0.50))
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 4)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+
+                    // Angepinnte Ordner
+                    ForEach(pinnedFolderItems) { folder in
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onNavigateRoute(.playlistFolder(folderId: folder.id, title: folder.name, parentTrail: []))
+                        } label: {
+                            HStack(spacing: 10) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.white.opacity(0.10))
+                                    Image(systemName: "folder.fill")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(Color.white.opacity(0.85))
+                                }
+                                .frame(width: 34, height: 34)
+
+                                VStack(alignment: .leading, spacing: 1.5) {
+                                    Text(folder.name)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Text("Ordner")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Color.white.opacity(0.50))
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+
+                    // Angepinnte / aktuelle Playlists
+                    ForEach(pinnedPlaylistItems) { pl in
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onNavigateRoute(.playlist(id: pl.id, title: pl.title, coverUrl: pl.cover))
+                        } label: {
+                            HStack(spacing: 10) {
+                                PlaylistArtworkView(
+                                    coverUrl: pl.cover,
+                                    trackCovers: pl.trackCovers,
+                                    cornerRadius: 7,
+                                    iconSize: 15,
+                                    serverURL: serverURL
+                                )
+                                .frame(width: 34, height: 34)
+
+                                VStack(alignment: .leading, spacing: 1.5) {
+                                    Text(pl.title)
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Text("Playlist · \(pl.nbTracks ?? 0) Songs")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Color.white.opacity(0.50))
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 10)
+            }
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.6)
+                .padding(.horizontal, 14)
+
+            // Profil-Zeile unten in der Sidebar
+            Button(action: onOpenProfile) {
+                HStack(spacing: 10) {
+                    PortUserAvatarView(
+                        rawAvatar: activeUser.avatar,
+                        username: activeUser.username,
+                        serverURL: serverURL,
+                        size: 30
+                    )
+                    .clipShape(Circle())
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(activeUser.username)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text("Profil & Einstellungen")
+                            .font(.system(size: 11))
+                            .foregroundColor(Color.white.opacity(0.50))
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundColor(Color.white.opacity(0.55))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle())
+        }
+        .frame(width: 244)
+        .frame(maxHeight: .infinity)
+        .portLiquidGlassRoundedRect(cornerRadius: 26, interactive: false)
+        .padding(.leading, 12)
+        .padding(.vertical, 12)
+        .task {
+            if !hasLoadedCollections {
+                await reloadSidebarCollections()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .portMusicDidReconnect)) { _ in
+            Task { await reloadSidebarCollections() }
+        }
+        .onChange(of: offlineManager.downloadedTrackIds) { _ in
+            collections.playlists = offlineManager.mergeOfflinePlaylists(with: collections.playlists)
+        }
+        .portTranslucentPlaylistCover(isPresented: $showCreatePlaylistModal) {
+            CreatePlaylistSheet(serverURL: serverURL) { created in
+                collections.playlists.insert(created, at: 0)
+            }
+        }
+        .portTranslucentPlaylistCover(isPresented: $showImportPlaylistModal) {
+            ImportPlaylistSheet(serverURL: serverURL) { imported in
+                collections.playlists.insert(imported, at: 0)
+                Task { await reloadSidebarCollections() }
+            }
+        }
+    }
+
+    private func reloadSidebarCollections() async {
+        let fetched = await MusicService.shared.fetchLibraryCollections(
+            serverURL: serverURL,
+            token: SessionManager.shared.currentToken
+        )
+        await MainActor.run {
+            self.collections = fetched
+            self.hasLoadedCollections = true
+        }
+    }
+}
+
+// MARK: - iPad Desktop Liquid Glass Player Bar (unten wie in der Web-UI)
+
+public struct DesktopLiquidPlayerBar: View {
+    public let serverURL: String
+    public let onOpenFullscreen: (FullscreenPlayerView.SidePanelMode) -> Void
+    public let onNavigateArtist: (String) -> Void
+
+    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var offlineManager = OfflineDownloadManager.shared
+    @ObservedObject private var favoritesManager = FavoritesManager.shared
+    @ObservedObject private var volumeManager = SystemVolumeManager.shared
+
+    @State private var volume: Float = 0.7
+
+    public init(
+        serverURL: String,
+        onOpenFullscreen: @escaping (FullscreenPlayerView.SidePanelMode) -> Void,
+        onNavigateArtist: @escaping (String) -> Void
+    ) {
+        self.serverURL = serverURL
+        self.onOpenFullscreen = onOpenFullscreen
+        self.onNavigateArtist = onNavigateArtist
+    }
+
+    public var body: some View {
+        if let track = player.currentTrack {
+            let isLive = track.isLive
+            let isFav = favoritesManager.isFavorite(trackId: track.id)
+
+            HStack(spacing: 16) {
+                // LINKS: Cover + Titel + Interpret + Favorit
+                HStack(spacing: 11) {
+                    Button {
+                        onOpenFullscreen(.none)
+                    } label: {
+                        desktopArtwork(track: track)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Button {
+                            onOpenFullscreen(.none)
+                        } label: {
+                            Text(track.title)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(PlainButtonStyle())
+
+                        Button {
+                            guard !isLive,
+                                  !track.artist.isEmpty,
+                                  track.artist.lowercased() != "unbekannter interpret" else {
+                                onOpenFullscreen(.none)
+                                return
+                            }
+                            onNavigateArtist(track.artist)
+                        } label: {
+                            Text(track.artist)
+                                .font(.system(size: 12))
+                                .foregroundColor(Color.white.opacity(0.65))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+
+                    if !isLive {
+                        Button {
+                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                            generator.impactOccurred()
+                            let target = !isFav
+                            FavoritesManager.shared.enqueueMutation(track: track, isFavorite: target)
+                            Task {
+                                _ = await MusicService.shared.toggleFavorite(
+                                    track: track,
+                                    desiredState: target,
+                                    serverURL: serverURL,
+                                    token: SessionManager.shared.currentToken
+                                )
+                            }
+                        } label: {
+                            Image(systemName: isFav ? "heart.fill" : "heart")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(isFav ? Color(hex: "#fc3c44") : Color.white.opacity(0.65))
+                                .frame(width: 28, height: 28)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .frame(minWidth: 160, maxWidth: 260, alignment: .leading)
+
+                Spacer(minLength: 8)
+
+                // MITTE: Transport + Isolierter Scrubber
+                VStack(spacing: 4) {
+                    HStack(spacing: 18) {
+                        Button {
+                            guard !isLive else { return }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            player.toggleShuffle()
+                        } label: {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(!isLive && player.isShuffle ? .white : Color.white.opacity(isLive ? 0.25 : 0.55))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .disabled(isLive)
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            player.previous(serverURL: serverURL)
+                        } label: {
+                            Image(systemName: "backward.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                        .buttonStyle(PlainButtonStyle())
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            player.togglePlayPause()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 32, height: 32)
+                                if player.isBuffering {
+                                    ProgressView()
+                                        .progressViewStyle(CircularProgressViewStyle(tint: .black))
+                                        .scaleEffect(0.72)
+                                } else {
+                                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.black)
+                                        .offset(x: player.isPlaying ? 0 : 1)
+                                }
+                            }
+                        }
+                        .buttonStyle(PlainButtonStyle())
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            player.next(serverURL: serverURL)
+                        } label: {
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                        .buttonStyle(PlainButtonStyle())
+
+                        Button {
+                            guard !isLive else { return }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            player.toggleRepeat()
+                        } label: {
+                            Image(systemName: !isLive && player.isRepeat ? "repeat.1" : "repeat")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(!isLive && player.isRepeat ? .white : Color.white.opacity(isLive ? 0.25 : 0.55))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .disabled(isLive)
+                    }
+
+                    DesktopLiquidScrubberView(isLive: isLive)
+                }
+                .frame(maxWidth: 420)
+
+                Spacer(minLength: 8)
+
+                // RECHTS: Lyrics, Queue, Lautstärke, Vollbild
+                HStack(spacing: 10) {
+                    Button {
+                        guard !isLive else { return }
+                        onOpenFullscreen(.lyrics)
+                    } label: {
+                        Image(systemName: "quote.bubble")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(isLive ? 0.25 : 0.72))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .disabled(isLive)
+
+                    Button {
+                        onOpenFullscreen(.queue)
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.72))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+
+                    HStack(spacing: 6) {
+                        Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color.white.opacity(0.60))
+
+                        GeometryReader { vGeo in
+                            let w = max(1, vGeo.size.width)
+                            let pct = CGFloat(max(0, min(1, volume)))
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.20))
+                                    .frame(height: 4)
+                                Capsule()
+                                    .fill(Color.white.opacity(0.88))
+                                    .frame(width: w * pct, height: 4)
+                            }
+                            .frame(height: 18)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { val in
+                                        let next = Float(max(0, min(1, val.location.x / w)))
+                                        volume = next
+                                        volumeManager.setVolume(next)
+                                        player.setVolume(next)
+                                    }
+                            )
+                        }
+                        .frame(width: 72, height: 18)
+                    }
+
+                    Button {
+                        onOpenFullscreen(.none)
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.75))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+                .frame(minWidth: 170, maxWidth: 240, alignment: .trailing)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 68)
+            .frame(maxWidth: 960)
+            .portLiquidGlassCapsule(interactive: true)
+            .onAppear {
+                volumeManager.syncVolume()
+                volume = volumeManager.volume
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func desktopArtwork(track: Track) -> some View {
+        if let artwork = player.nowPlayingArtwork {
+            Image(uiImage: artwork)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        } else {
+            let offlineCover = offlineManager.localCoverFileURL(for: track.id)
+            let resolved = offlineCover ?? resolveCoverURL(track.coverUrl, serverURL: serverURL)
+            PortCachedAsyncImage(url: resolved) { img in
+                img
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } placeholder: {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: 44, height: 44)
+                    .overlay(
+                        Image(systemName: "music.note")
+                            .font(.system(size: 14))
+                            .foregroundColor(Color.white.opacity(0.45))
+                    )
+            }
+        }
+    }
+}
+
+private struct DesktopLiquidScrubberView: View {
+    let isLive: Bool
+
+    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var progress = AudioPlayerProgress.shared
+    @State private var isScrubbing: Bool = false
+    @State private var scrubPosition: Double = 0
+
+    private func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    var body: some View {
+        if isLive {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color(hex: "#ff3b30"))
+                    .frame(width: 6, height: 6)
+                Text("LIVE")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            .frame(height: 14)
+        } else {
+            let active = isScrubbing ? scrubPosition : progress.currentTime
+            let maxDur = max(player.duration, 1.0)
+            let pct = min(1.0, max(0.0, active / maxDur))
+
+            HStack(spacing: 8) {
+                Text(formatTime(active))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(Color.white.opacity(0.55))
+                    .frame(minWidth: 34, alignment: .trailing)
+
+                GeometryReader { geo in
+                    let w = max(1, geo.size.width)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.20))
+                            .frame(height: isScrubbing ? 6 : 4)
+                        Capsule()
+                            .fill(Color.white.opacity(0.90))
+                            .frame(width: w * CGFloat(pct), height: isScrubbing ? 6 : 4)
+                    }
+                    .frame(height: 14)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { val in
+                                isScrubbing = true
+                                let ratio = max(0, min(1, Double(val.location.x / w)))
+                                scrubPosition = ratio * maxDur
+                            }
+                            .onEnded { val in
+                                let ratio = max(0, min(1, Double(val.location.x / w)))
+                                player.seek(to: ratio * maxDur)
+                                isScrubbing = false
+                            }
+                    )
+                }
+                .frame(height: 14)
+
+                Text("-" + formatTime(max(0, player.duration - active)))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(Color.white.opacity(0.55))
+                    .frame(minWidth: 40, alignment: .leading)
+            }
+            .frame(height: 14)
+        }
+    }
+}

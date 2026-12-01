@@ -111,6 +111,8 @@ public struct MainTabView: View {
     }
 
     @State private var showFullscreenPlayer: Bool = false
+    @State private var fullscreenInitialSidePanel: FullscreenPlayerView.SidePanelMode = .none
+    @State private var measuredTabBarTopFromBottom: CGFloat = 0
     @State private var showUserProfileSheet: Bool = false
     @State private var isKeyboardVisible: Bool = false
     @State private var homePath: [AppRoute] = []
@@ -128,219 +130,314 @@ public struct MainTabView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
-            // ── Offizielle Native Apple Liquid Glass TabView mit dynamischer Tab-Zusammenstellung ──
-            TabView(selection: $activeLiquidTab) {
-                ForEach(currentTabsList) { tab in
-                    tabContent(for: tab)
-                        .tabItem {
-                            if iconsOnly {
-                                Image(systemName: tab.iconName(isSelected: activeLiquidTab == tab))
-                            } else {
-                                Label(tab.title, systemImage: tab.iconName(isSelected: activeLiquidTab == tab))
-                            }
-                        }
-                        .tag(tab)
-                        .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
-                }
-            }
-            .id("main_tabview_\(customTabsRaw)_\(iconsOnly)")
-            .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
-            .background(
-                TabBarLongPressModifier(
-                    tabsKey: "\(customTabsRaw)_\(iconsOnly)",
-                    isSheetPresented: showNavbarSettings
-                ) {
-                    showNavbarSettings = true
-                }
-                .id("tabbar_long_press_\(customTabsRaw)_\(iconsOnly)")
+        GeometryReader { rootGeo in
+            let isPad = (UIDevice.current.userInterfaceIdiom == .pad)
+            let isDesktopSidebarMode = isPad && rootGeo.size.width >= 720
+            let isPhoneLandscape = !isPad && rootGeo.size.width > rootGeo.size.height
+            let floatingTopExtra = PortHardwareMetrics.floatingWindowTopExtra(
+                containerSize: rootGeo.size,
+                currentTopSafeArea: rootGeo.safeAreaInsets.top
             )
-            // Detektiert vertikale Scroll-Bewegungen ohne Redraw-Spam und ohne TabView-Layout-Bremse
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 36)
-                    .onChanged { val in
-                        guard scrollMinimizeEnabled else { return }
-                        let dy = val.translation.height
-                        let absDy = abs(dy)
-                        let absDx = abs(val.translation.width)
+            let landscapeSideInsets = PortHardwareMetrics.phoneLandscapeHorizontalInsets(containerSize: rootGeo.size)
+            let compactCircleSide: CGFloat = isPhoneLandscape ? 52 : 62
+            let reserveBottomHeight: CGFloat = isDesktopSidebarMode ? 112 : (isPhoneLandscape ? 115 : 160)
 
-                        // Reagiere selektiv auf eindeutige vertikale Scrollbewegungen
-                        guard absDy > absDx * 1.9 else { return }
-
-                        let delta = dy - scrollDragTracker.anchorY
-                        if delta < -48 && !isMinimized {
-                            scrollDragTracker.anchorY = dy
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                isMinimized = true
-                            }
-                        } else if delta > 48 && isMinimized {
-                            scrollDragTracker.anchorY = dy
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                isMinimized = false
-                            }
-                        }
-                    }
-                    .onEnded { _ in
-                        scrollDragTracker.anchorY = 0
-                    }
-            )
-
-            // ── Dynamische Steuerelement-Leiste (Organischer, fließender Übergang zwischen Vollmodus & Minimiertem Modus) ──
-            if isMinimized || player.currentTrack != nil {
-                PortBottomGlassContainer(spacing: 12) {
-                    // 1. Linker 62x62 Kreis: Aktiver Tab (Gleitet beim Scrollen nach unten von links herein)
-                    if isMinimized {
-                        let isSearch = (activeLiquidTab == .search)
-                        let leftTab = isSearch ? previousLiquidTab : activeLiquidTab
-
-                        Button(action: {
-                            let generator = UIImpactFeedbackGenerator(style: .light)
-                            generator.impactOccurred()
-                            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                                if isSearch {
-                                    selectLiquidTab(previousLiquidTab)
-                                }
-                                isMinimized = false
-                            }
-                        }) {
-                            Image(systemName: leftTab.iconName(isSelected: !isSearch))
-                                .font(.system(size: 21, weight: .bold))
-                                .foregroundColor(.white)
-                                .frame(width: 62, height: 62)
-                                .contentShape(Circle())
-                                .portLiquidGlassCircle(interactive: true)
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        .portGlassEffectID("bottom_active_tab", in: bottomGlassNamespace)
-                        .simultaneousGesture(
-                            LongPressGesture(minimumDuration: 0.45)
-                                .onEnded { _ in
-                                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                                    generator.impactOccurred()
-                                    showNavbarSettings = true
-                                }
-                        )
-                        .contextMenu {
-                            Button(action: { showNavbarSettings = true }) {
-                                Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
-                            }
-                            Button(action: { scrollMinimizeEnabled.toggle() }) {
-                                Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
-                            }
-                            Button(action: { showUserProfileSheet = true }) {
-                                Label("Benutzerprofil", systemImage: "person.crop.circle")
-                            }
-                        }
-                        .transition(
-                            .asymmetric(
-                                insertion: .move(edge: .leading).combined(with: .opacity).combined(with: .scale(scale: 0.75)),
-                                removal: .move(edge: .leading).combined(with: .opacity).combined(with: .scale(scale: 0.75))
-                            )
-                        )
-                    }
-
-                    // 2. Mittiger Player (Morpht vertikal, horizontal und in der Höhe nahtlos durch)
-                    if player.currentTrack != nil {
-                        PlayerBarView(
+            ZStack(alignment: .bottom) {
+                if isDesktopSidebarMode {
+                    // ── iPad Desktop / Web-UI im Apple Liquid Glass Design (Sidebar links + Player unten) ──
+                    HStack(spacing: 0) {
+                        DesktopLiquidSidebarView(
                             serverURL: serverURL,
-                            isInline: isMinimized,
-                            onOpenFullscreen: {
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                                    showFullscreenPlayer = true
+                            user: user,
+                            tabs: currentTabsList,
+                            activeTab: activeLiquidTab,
+                            topExtraInset: floatingTopExtra,
+                            onSelectTab: { tab in
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                if activeLiquidTab == tab {
+                                    popTabToRoot(tab)
+                                } else {
+                                    selectLiquidTab(tab)
                                 }
                             },
-                            onLongPress: {
-                                showUserProfileSheet = false
+                            onNavigateRoute: { route in
+                                pushSidebarRoute(route)
+                            },
+                            onOpenProfile: {
+                                showUserProfileSheet = true
+                            },
+                            onOpenNavbarSettings: {
                                 showNavbarSettings = true
                             }
                         )
-                        .frame(maxWidth: .infinity)
-                        .portGlassEffectID("bottom_mini_player", in: bottomGlassNamespace)
-                        .contextMenu {
-                            Button(action: {
-                                showUserProfileSheet = false
-                                showNavbarSettings = true
-                            }) {
-                                Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
-                            }
-                            Button(action: { scrollMinimizeEnabled.toggle() }) {
-                                Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
-                            }
-                            Button(action: { showUserProfileSheet = true }) {
-                                Label("Benutzerprofil", systemImage: "person.crop.circle")
-                            }
-                        }
-                    } else if isMinimized {
-                        Spacer()
-                    }
 
-                    // 3. Rechter 62x62 Kreis: Die Suche (Gleitet beim Scrollen nach unten von rechts herein)
-                    if isMinimized {
-                        SearchApartCircle(
-                            isSelected: activeLiquidTab == .search,
-                            onTap: {
-                                let generator = UIImpactFeedbackGenerator(style: .light)
-                                generator.impactOccurred()
-                                selectLiquidTab(.search)
-                            }
-                        )
-                        .portGlassEffectID("bottom_search_circle", in: bottomGlassNamespace)
-                        .simultaneousGesture(
-                            LongPressGesture(minimumDuration: 0.45)
-                                .onEnded { _ in
-                                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                                    generator.impactOccurred()
-                                    showNavbarSettings = true
+                        ZStack(alignment: .bottom) {
+                            ZStack {
+                                ForEach(currentTabsList) { tab in
+                                    let isActive = (activeLiquidTab == tab)
+                                    tabContent(for: tab)
+                                        .opacity(isActive ? 1 : 0)
+                                        .allowsHitTesting(isActive)
+                                        .zIndex(isActive ? 1 : 0)
                                 }
-                        )
-                        .contextMenu {
-                            Button(action: { showNavbarSettings = true }) {
-                                Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
                             }
-                            Button(action: { scrollMinimizeEnabled.toggle() }) {
-                                Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
-                            }
-                            Button(action: { showUserProfileSheet = true }) {
-                                Label("Benutzerprofil", systemImage: "person.crop.circle")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            if player.currentTrack != nil {
+                                DesktopLiquidPlayerBar(
+                                    serverURL: serverURL,
+                                    onOpenFullscreen: { panel in
+                                        fullscreenInitialSidePanel = panel
+                                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                            showFullscreenPlayer = true
+                                        }
+                                    },
+                                    onNavigateArtist: { artistName in
+                                        pushSidebarRoute(.artist(name: artistName))
+                                    }
+                                )
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, max(rootGeo.safeAreaInsets.bottom, 14))
+                                .scaleEffect(showFullscreenPlayer ? 0.96 : 1.0, anchor: .bottom)
+                                .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
+                                .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
+                                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
                             }
                         }
-                        .transition(
-                            .asymmetric(
-                                insertion: .move(edge: .trailing).combined(with: .opacity).combined(with: .scale(scale: 0.75)),
-                                removal: .move(edge: .trailing).combined(with: .opacity).combined(with: .scale(scale: 0.75))
-                            )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(width: rootGeo.size.width, height: rootGeo.size.height)
+                    .background(Color.black.ignoresSafeArea())
+                } else {
+                    // ── Kompakte Ansicht (iPhone & kleines iPad-Fenster / Split View) ──
+                    TabView(selection: $activeLiquidTab) {
+                        ForEach(currentTabsList) { tab in
+                            tabContent(for: tab)
+                                .tabItem {
+                                    if iconsOnly {
+                                        Image(systemName: tab.iconName(isSelected: activeLiquidTab == tab))
+                                    } else {
+                                        Label(tab.title, systemImage: tab.iconName(isSelected: activeLiquidTab == tab))
+                                    }
+                                }
+                                .tag(tab)
+                                .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
+                        }
+                    }
+                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)")
+                    .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
+                    .background(
+                        TabBarLongPressModifier(
+                            tabsKey: "\(customTabsRaw)_\(iconsOnly)",
+                            isSheetPresented: showNavbarSettings,
+                            onTabBarInsetMeasured: { distFromBottom in
+                                measuredTabBarTopFromBottom = distFromBottom
+                            },
+                            onLongPress: {
+                                showNavbarSettings = true
+                            }
                         )
+                        .id("tabbar_long_press_\(customTabsRaw)_\(iconsOnly)")
+                    )
+                    // Detektiert vertikale Scroll-Bewegungen ohne Redraw-Spam und ohne TabView-Layout-Bremse
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 36)
+                            .onChanged { val in
+                                guard scrollMinimizeEnabled else { return }
+                                let dy = val.translation.height
+                                let absDy = abs(dy)
+                                let absDx = abs(val.translation.width)
+
+                                // Reagiere selektiv auf eindeutige vertikale Scrollbewegungen
+                                guard absDy > absDx * 1.9 else { return }
+
+                                let delta = dy - scrollDragTracker.anchorY
+                                if delta < -48 && !isMinimized {
+                                    scrollDragTracker.anchorY = dy
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                        isMinimized = true
+                                    }
+                                } else if delta > 48 && isMinimized {
+                                    scrollDragTracker.anchorY = dy
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                        isMinimized = false
+                                    }
+                                }
+                            }
+                            .onEnded { _ in
+                                scrollDragTracker.anchorY = 0
+                            }
+                    )
+
+                    // ── Dynamische Steuerelement-Leiste (Organischer, fließender Übergang zwischen Vollmodus & Minimiertem Modus) ──
+                    if isMinimized || player.currentTrack != nil {
+                        PortBottomGlassContainer(spacing: isPhoneLandscape ? 10 : 12) {
+                            // 1. Linker Kreis: Aktiver Tab
+                            if isMinimized {
+                                let isSearch = (activeLiquidTab == .search)
+                                let leftTab = isSearch ? previousLiquidTab : activeLiquidTab
+
+                                Button(action: {
+                                    let generator = UIImpactFeedbackGenerator(style: .light)
+                                    generator.impactOccurred()
+                                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                                        if isSearch {
+                                            selectLiquidTab(previousLiquidTab)
+                                        }
+                                        isMinimized = false
+                                    }
+                                }) {
+                                    Image(systemName: leftTab.iconName(isSelected: !isSearch))
+                                        .font(.system(size: isPhoneLandscape ? 18 : 21, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(width: compactCircleSide, height: compactCircleSide)
+                                        .contentShape(Circle())
+                                        .portLiquidGlassCircle(interactive: true)
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                                .portGlassEffectID("bottom_active_tab", in: bottomGlassNamespace)
+                                .simultaneousGesture(
+                                    LongPressGesture(minimumDuration: 0.45)
+                                        .onEnded { _ in
+                                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                                            generator.impactOccurred()
+                                            showNavbarSettings = true
+                                        }
+                                )
+                                .contextMenu {
+                                    Button(action: { showNavbarSettings = true }) {
+                                        Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
+                                    }
+                                    Button(action: { scrollMinimizeEnabled.toggle() }) {
+                                        Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
+                                    }
+                                    Button(action: { showUserProfileSheet = true }) {
+                                        Label("Benutzerprofil", systemImage: "person.crop.circle")
+                                    }
+                                }
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .move(edge: .leading).combined(with: .opacity).combined(with: .scale(scale: 0.75)),
+                                        removal: .move(edge: .leading).combined(with: .opacity).combined(with: .scale(scale: 0.75))
+                                    )
+                                )
+                            }
+
+                            // 2. Mittiger Player
+                            if player.currentTrack != nil {
+                                PlayerBarView(
+                                    serverURL: serverURL,
+                                    isInline: isMinimized,
+                                    compactHeight: isPhoneLandscape,
+                                    onOpenFullscreen: {
+                                        fullscreenInitialSidePanel = .none
+                                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                            showFullscreenPlayer = true
+                                        }
+                                    },
+                                    onLongPress: {
+                                        showUserProfileSheet = false
+                                        showNavbarSettings = true
+                                    }
+                                )
+                                .frame(maxWidth: .infinity)
+                                .portGlassEffectID("bottom_mini_player", in: bottomGlassNamespace)
+                                .contextMenu {
+                                    Button(action: {
+                                        showUserProfileSheet = false
+                                        showNavbarSettings = true
+                                    }) {
+                                        Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
+                                    }
+                                    Button(action: { scrollMinimizeEnabled.toggle() }) {
+                                        Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
+                                    }
+                                    Button(action: { showUserProfileSheet = true }) {
+                                        Label("Benutzerprofil", systemImage: "person.crop.circle")
+                                    }
+                                }
+                            } else if isMinimized {
+                                Spacer()
+                            }
+
+                            // 3. Rechter Kreis: Die Suche
+                            if isMinimized {
+                                SearchApartCircle(
+                                    isSelected: activeLiquidTab == .search,
+                                    size: compactCircleSide,
+                                    onTap: {
+                                        let generator = UIImpactFeedbackGenerator(style: .light)
+                                        generator.impactOccurred()
+                                        selectLiquidTab(.search)
+                                    }
+                                )
+                                .portGlassEffectID("bottom_search_circle", in: bottomGlassNamespace)
+                                .simultaneousGesture(
+                                    LongPressGesture(minimumDuration: 0.45)
+                                        .onEnded { _ in
+                                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                                            generator.impactOccurred()
+                                            showNavbarSettings = true
+                                        }
+                                )
+                                .contextMenu {
+                                    Button(action: { showNavbarSettings = true }) {
+                                        Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
+                                    }
+                                    Button(action: { scrollMinimizeEnabled.toggle() }) {
+                                        Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
+                                    }
+                                    Button(action: { showUserProfileSheet = true }) {
+                                        Label("Benutzerprofil", systemImage: "person.crop.circle")
+                                    }
+                                }
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .move(edge: .trailing).combined(with: .opacity).combined(with: .scale(scale: 0.75)),
+                                        removal: .move(edge: .trailing).combined(with: .opacity).combined(with: .scale(scale: 0.75))
+                                    )
+                                )
+                            }
+                        }
+                        .frame(maxWidth: isPhoneLandscape ? 500 : .infinity)
+                        .padding(.leading, max(16, landscapeSideInsets.leading))
+                        .padding(.trailing, max(16, landscapeSideInsets.trailing))
+                        .padding(.bottom, isMinimized ? minimizedBarBottomPadding : resolvedCompactMiniPlayerBottomPadding(containerSize: rootGeo.size, safeBottom: rootGeo.safeAreaInsets.bottom, isPad: isPad))
+                        .scaleEffect(showFullscreenPlayer ? 0.94 : 1.0, anchor: .bottom)
+                        .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
+                        .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
+                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isMinimized)
+                        .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
+                        .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, isMinimized ? minimizedBarBottomPadding : miniPlayerBottomPadding)
-                .scaleEffect(showFullscreenPlayer ? 0.94 : 1.0, anchor: .bottom)
-                .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
-                .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
-                .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isMinimized)
-                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
-                .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
-            }
 
-            // ── Fullscreen Player Modal (Flüssiger Drag-to-Dismiss ohne TabView-Redraw) ──
-            if showFullscreenPlayer {
-                FullscreenPlayerView(
-                    serverURL: serverURL,
-                    onClose: {
-                        withAnimation(.easeOut(duration: 0.14)) {
-                            showFullscreenPlayer = false
+                // ── Fullscreen Player Modal ──
+                if showFullscreenPlayer {
+                    FullscreenPlayerView(
+                        serverURL: serverURL,
+                        initialSidePanel: fullscreenInitialSidePanel,
+                        onClose: {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                showFullscreenPlayer = false
+                                fullscreenInitialSidePanel = .none
+                            }
                         }
-                    }
-                )
-                .ignoresSafeArea()
-                .transition(
-                    .asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .opacity),
-                        removal: .opacity
                     )
-                )
-                .zIndex(999)
+                    .ignoresSafeArea()
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .bottom).combined(with: .opacity),
+                            removal: .opacity
+                        )
+                    )
+                    .zIndex(999)
+                }
             }
+            .animation(.spring(response: 0.32, dampingFraction: 0.88), value: isDesktopSidebarMode)
+            .environment(\.portIsDesktopSidebarMode, isDesktopSidebarMode)
+            .environment(\.portExtraTopInset, floatingTopExtra)
+            .environment(\.portBottomBarReserveHeight, reserveBottomHeight)
         }
         .sheet(isPresented: $showUserProfileSheet) {
             UserPageView(user: session.currentUser ?? user, serverURL: serverURL)
@@ -410,6 +507,38 @@ public struct MainTabView: View {
     }
 
     // MARK: - Dynamischer vertikaler Abstand für den schwebenden MiniPlayer bündig über der nativen Tab-Leiste
+    private func resolvedCompactMiniPlayerBottomPadding(containerSize: CGSize, safeBottom: CGFloat, isPad: Bool) -> CGFloat {
+        if measuredTabBarTopFromBottom > 10 {
+            return measuredTabBarTopFromBottom + 8
+        }
+        return isPad ? (max(safeBottom, 16) + 66) : miniPlayerBottomPadding
+    }
+
+    private func popTabToRoot(_ tab: LiquidTabID) {
+        switch tab {
+        case .home: homePath.removeAll()
+        case .library: libraryPath.removeAll()
+        case .radio: radioPath.removeAll()
+        case .search: searchPath.removeAll()
+        case .podcasts: podcastsPath.removeAll()
+        }
+    }
+
+    private func pushSidebarRoute(_ route: AppRoute) {
+        switch activeLiquidTab {
+        case .home:
+            if homePath.last != route { homePath.append(route) }
+        case .library:
+            if libraryPath.last != route { libraryPath.append(route) }
+        case .radio:
+            if radioPath.last != route { radioPath.append(route) }
+        case .search:
+            if searchPath.last != route { searchPath.append(route) }
+        case .podcasts:
+            if podcastsPath.last != route { podcastsPath.append(route) }
+        }
+    }
+
     private var miniPlayerBottomPadding: CGFloat {
         let safeAreaBottom = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -554,28 +683,33 @@ public struct MainTabView: View {
     }
 }
 
-// MARK: - Native TabBar Long Press Attacher (Gedrückt halten -> Leisten-Einstellungen)
+// MARK: - Native TabBar Long Press & Geometrie Attacher
 struct TabBarLongPressModifier: UIViewRepresentable {
     let tabsKey: String
     let isSheetPresented: Bool
+    let onTabBarInsetMeasured: (CGFloat) -> Void
     let onLongPress: () -> Void
 
     func makeUIView(context: Context) -> TabBarAttacherView {
         let view = TabBarAttacherView()
         view.onLongPress = onLongPress
+        view.onTabBarInsetMeasured = onTabBarInsetMeasured
         return view
     }
 
     func updateUIView(_ uiView: TabBarAttacherView, context: Context) {
         uiView.onLongPress = onLongPress
+        uiView.onTabBarInsetMeasured = onTabBarInsetMeasured
         uiView.ensureAttached()
     }
 }
 
 final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
     var onLongPress: (() -> Void)?
+    var onTabBarInsetMeasured: ((CGFloat) -> Void)?
     private weak var attachedTabBar: UITabBar?
     private weak var activeRecognizer: TabBarCustomLongPressRecognizer?
+    private var lastReportedTabBarInset: CGFloat = -1
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -592,6 +726,21 @@ final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
         ensureAttached()
     }
 
+    private func reportTabBarGeometry(_ tabBar: UITabBar) {
+        guard !tabBar.isHidden,
+              tabBar.bounds.height > 0,
+              let win = tabBar.window,
+              win.bounds.height > 0 else { return }
+
+        let rectInWin = tabBar.convert(tabBar.bounds, to: win)
+        let distFromBottom = max(0, win.bounds.height - rectInWin.minY)
+        guard distFromBottom > 10, abs(distFromBottom - lastReportedTabBarInset) > 0.5 else { return }
+        lastReportedTabBarInset = distFromBottom
+        DispatchQueue.main.async { [weak self] in
+            self?.onTabBarInsetMeasured?(distFromBottom)
+        }
+    }
+
     func ensureAttached() {
         guard let tabBar = findCurrentTabBar() else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -599,6 +748,8 @@ final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
             }
             return
         }
+
+        reportTabBarGeometry(tabBar)
 
         // Prüfe, ob unser Recognizer bereits aktiv auf der UITabBar installiert ist
         if let active = activeRecognizer,
@@ -706,17 +857,18 @@ private class TabBarCustomLongPressRecognizer: UILongPressGestureRecognizer {
     weak var attacher: TabBarAttacherView?
 }
 
-// MARK: - Apart Search Circular Platter (Right 62pt Circle)
+// MARK: - Apart Search Circular Platter (Right 62pt / 52pt Circle)
 private struct SearchApartCircle: View {
     let isSelected: Bool
+    var size: CGFloat = 62
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 21, weight: isSelected ? .bold : .semibold))
+                .font(.system(size: size < 56 ? 18 : 21, weight: isSelected ? .bold : .semibold))
                 .foregroundColor(.white)
-                .frame(width: 62, height: 62)
+                .frame(width: size, height: size)
                 .contentShape(Circle())
                 .portLiquidGlassCircle(interactive: true)
         }

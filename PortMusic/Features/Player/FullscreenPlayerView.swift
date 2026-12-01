@@ -51,12 +51,16 @@ public struct FullscreenPlayerView: View {
 
     public init(
         serverURL: String,
+        initialSidePanel: SidePanelMode = .none,
         onDragProgressChanged: ((CGFloat) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.serverURL = serverURL
         self.onDragProgressChanged = onDragProgressChanged
         self.onClose = onClose
+        self._sidePanelMode = State(initialValue: initialSidePanel)
+        self._showLyrics = State(initialValue: initialSidePanel == .lyrics)
+        self._showInlineQueue = State(initialValue: initialSidePanel == .queue)
     }
 
     private var resolvedActivePanel: SidePanelMode {

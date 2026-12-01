@@ -5,7 +5,16 @@ public struct LibraryView: View {
     public let serverURL: String
     public let user: UserProfile?
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.portIsDesktopSidebarMode) private var isDesktopSidebarMode
+    @Environment(\.portExtraTopInset) private var extraTopInset
+    @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
+
     @ObservedObject private var player = AudioPlayerManager.shared
+
+    private var isPhoneLandscape: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && verticalSizeClass == .compact
+    }
     @ObservedObject private var favoritesManager = FavoritesManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
@@ -131,11 +140,13 @@ public struct LibraryView: View {
     }
 
     public var body: some View {
+        let scrollHeaderWithContent = (isPhoneLandscape || isDesktopSidebarMode) && !isEditingCategories
+
         ZStack(alignment: .top) {
             Color.black
                 .ignoresSafeArea()
 
-            mainLibraryScrollView
+            mainLibraryScrollView(includeScrollingHeader: scrollHeaderWithContent)
                 .opacity(isEditingCategories ? 0 : 1)
                 .offset(y: isEditingCategories ? 10 : 0)
                 .allowsHitTesting(!isEditingCategories)
@@ -148,7 +159,9 @@ public struct LibraryView: View {
                 .zIndex(2)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            libraryHeaderBar
+            if !scrollHeaderWithContent {
+                libraryHeaderBar(scrolling: false)
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .task {
@@ -207,9 +220,13 @@ public struct LibraryView: View {
         }
     }
 
-    private var mainLibraryScrollView: some View {
+    private func mainLibraryScrollView(includeScrollingHeader: Bool) -> some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: isPhoneLandscape ? 16 : 22) {
+                if includeScrollingHeader {
+                    libraryHeaderBar(scrolling: true)
+                }
+
                 if sessionManager.isOfflineMode {
                     offlineModeBanner
                 }
@@ -217,7 +234,7 @@ public struct LibraryView: View {
                 // Categorized Library Rows (Apple Music style direkt auf Schwarz)
                 categoryLinksSection
                     .padding(.horizontal, 20)
-                    .padding(.top, 8)
+                    .padding(.top, includeScrollingHeader ? 0 : 8)
 
                 // Hero Section: Liked Songs Card & Playlists Carousel
                 heroCarouselSection
@@ -230,7 +247,7 @@ public struct LibraryView: View {
                 tabContentSection
                     .padding(.horizontal, 20)
 
-                Spacer(minLength: 140)
+                Spacer(minLength: bottomReserveHeight)
             }
         }
         .accessibilityHint("Deine Musiksammlung")
@@ -274,10 +291,12 @@ public struct LibraryView: View {
     }
 
     // MARK: - Single-Row Apple Music Header (Bibliothek + Liquid Glass Bubble + Avatar / Checkmark)
-    private var libraryHeaderBar: some View {
-        HStack(alignment: .center, spacing: 12) {
+    private func libraryHeaderBar(scrolling: Bool) -> some View {
+        let compactHeader = isPhoneLandscape
+
+        return HStack(alignment: .center, spacing: 12) {
             Text("Bibliothek")
-                .font(.system(size: 32, weight: .bold))
+                .font(.system(size: compactHeader ? 24 : 32, weight: .bold))
                 .foregroundColor(.white)
                 .lineLimit(1)
 
@@ -293,26 +312,32 @@ public struct LibraryView: View {
                         .portGlassEffectID("library_trailing_actions", in: topGlassNamespace)
                         .transition(.scale(scale: 0.82).combined(with: .opacity))
 
-                    profileToolbarButton
-                        .portGlassEffectID("library_profile_btn", in: topGlassNamespace)
-                        .transition(.scale(scale: 0.65).combined(with: .opacity))
+                    if !isDesktopSidebarMode {
+                        profileToolbarButton
+                            .portGlassEffectID("library_profile_btn", in: topGlassNamespace)
+                            .transition(.scale(scale: 0.65).combined(with: .opacity))
+                    }
                 }
             }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, (scrolling ? 6 : 10) + extraTopInset)
+        .padding(.bottom, compactHeader ? 4 : 12)
         .background(
-            LinearGradient(
-                stops: [
-                    .init(color: Color.black, location: 0.0),
-                    .init(color: Color.black.opacity(0.92), location: 0.78),
-                    .init(color: Color.black.opacity(0.0), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .top)
+            Group {
+                if !scrolling {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black, location: 0.0),
+                            .init(color: Color.black.opacity(0.92), location: 0.78),
+                            .init(color: Color.black.opacity(0.0), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .top)
+                }
+            }
         )
     }
 

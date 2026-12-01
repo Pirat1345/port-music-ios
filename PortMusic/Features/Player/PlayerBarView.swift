@@ -6,6 +6,7 @@ public struct PlayerBarView: View {
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     public let serverURL: String
     public let isInline: Bool
+    public let compactHeight: Bool
     public let useLiquidGlass: Bool
     public let onOpenFullscreen: () -> Void
     public let onLongPress: (() -> Void)?
@@ -23,15 +24,21 @@ public struct PlayerBarView: View {
     public init(
         serverURL: String,
         isInline: Bool = false,
+        compactHeight: Bool = false,
         useLiquidGlass: Bool = true,
         onOpenFullscreen: @escaping () -> Void,
         onLongPress: (() -> Void)? = nil
     ) {
         self.serverURL = serverURL
         self.isInline = isInline
+        self.compactHeight = compactHeight
         self.useLiquidGlass = useLiquidGlass
         self.onOpenFullscreen = onOpenFullscreen
         self.onLongPress = onLongPress
+    }
+
+    private var barHeight: CGFloat {
+        compactHeight ? (isInline ? 52 : 46) : (isInline ? 62 : 50)
     }
 
     // MARK: - Rubber Band Resistance Helper (1.5 Zeichen / ~14pt Schwelle mit spürbarem Widerstand)
@@ -82,7 +89,7 @@ public struct PlayerBarView: View {
                         .transition(AnyTransition.opacity)
                 }
             }
-            .frame(height: isInline ? 62 : 50)
+            .frame(height: barHeight)
             .contentShape(Capsule())
             .portLiquidGlassCapsule(interactive: true, enabled: useLiquidGlass)
             .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isInline)
@@ -334,7 +341,7 @@ public struct PlayerBarView: View {
             .buttonStyle(PlainButtonStyle())
         }
         .padding(.horizontal, 12)
-        .frame(height: 62)
+        .frame(height: compactHeight ? 52 : 62)
     }
 
     // MARK: - Vollwertige Schwebende Minibar (Im Ruhezustand über der durchgehenden Leiste)
@@ -461,6 +468,6 @@ public struct PlayerBarView: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 12)
-        .frame(height: 50)
+        .frame(height: compactHeight ? 46 : 50)
     }
 }
