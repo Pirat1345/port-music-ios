@@ -28,7 +28,7 @@ public struct DesktopLiquidSidebarView: View {
     }
 
     private var pinnedPlaylistItems: [DiscoveryPlaylist] {
-        let byId = Dictionary(collections.playlists.map { ($0.id, $0) }, uniquingKeysWithValues: { first, _ in first })
+        let byId = Dictionary(collections.playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let explicitlyPinned = collections.pinnedPlaylists.compactMap { byId[$0] }
         if !explicitlyPinned.isEmpty {
             return explicitlyPinned
@@ -37,7 +37,7 @@ public struct DesktopLiquidSidebarView: View {
     }
 
     private var pinnedFolderItems: [LibraryFolder] {
-        let byId = Dictionary(collections.folders.map { ($0.id, $0) }, uniquingKeysWithValues: { first, _ in first })
+        let byId = Dictionary(collections.folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return collections.pinnedFolders.compactMap { byId[$0] }
     }
 
