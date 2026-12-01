@@ -35,7 +35,6 @@ public struct DesktopLiquidSidebarView: View {
     @State private var hasLoadedCollections: Bool = false
     @State private var showCreatePlaylistModal: Bool = false
     @State private var showImportPlaylistModal: Bool = false
-    @GestureState private var isPressingTabsBlock: Bool = false
     @Namespace private var sidebarTabNamespace
 
     private var activeUser: UserProfile {
@@ -114,18 +113,13 @@ public struct DesktopLiquidSidebarView: View {
                         }
                         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
-                    .buttonStyle(PortTactileButtonStyle(pressedScale: 0.96))
+                    .buttonStyle(PlainButtonStyle())
                 }
             }
             .padding(.horizontal, 10)
-            .scaleEffect(isPressingTabsBlock ? 0.96 : 1.0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isPressingTabsBlock)
-            .animation(.spring(response: 0.38, dampingFraction: 0.78), value: activeTab)
+            .animation(.spring(response: 0.30, dampingFraction: 0.82), value: activeTab)
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.42)
-                    .updating($isPressingTabsBlock) { current, state, _ in
-                        state = current
-                    }
                     .onEnded { _ in
                         let generator = UIImpactFeedbackGenerator(style: .medium)
                         generator.impactOccurred()
