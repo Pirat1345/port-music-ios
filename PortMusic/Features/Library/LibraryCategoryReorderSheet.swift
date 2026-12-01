@@ -18,6 +18,7 @@ struct LibraryCategoryReorderSheet: View {
 
     @State private var localVisibleIds: [String] = []
     @State private var editMode: EditMode = .inactive
+    @State private var reorderRefreshToken: Int = 0
 
     private var categoriesById: [String: LibraryCategoryConfig] {
         Dictionary(uniqueKeysWithValues: defaultCategories.map { ($0.id, $0) })
@@ -62,6 +63,7 @@ struct LibraryCategoryReorderSheet: View {
             } else {
                 if !localVisibleIds.contains(categoryId) {
                     localVisibleIds.append(categoryId)
+                    reorderRefreshToken &+= 1
                 }
                 let generator = UIImpactFeedbackGenerator(style: .light)
                 generator.impactOccurred()
@@ -74,6 +76,7 @@ struct LibraryCategoryReorderSheet: View {
         generator.impactOccurred()
         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
             localVisibleIds = defaultCategories.map(\.id)
+            reorderRefreshToken &+= 1
         }
     }
 
@@ -137,6 +140,7 @@ struct LibraryCategoryReorderSheet: View {
                                 }
                             }
                             .padding(.vertical, 2)
+                            .moveDisabled(false)
                             .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                     }
@@ -144,6 +148,7 @@ struct LibraryCategoryReorderSheet: View {
                         localVisibleIds.move(fromOffsets: indices, toOffset: newOffset)
                     }
                 }
+                .id("cat_section_\(reorderRefreshToken)")
 
                 // Sektion "Weitere Optionen" wie im Navigationsleisten-Menü
                 if editMode == .active && !inactiveCategories.isEmpty {

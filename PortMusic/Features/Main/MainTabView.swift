@@ -905,6 +905,7 @@ struct NavbarSettingsSheet: View {
     @State private var localScrollMinimize: Bool = false
     @State private var localTabs: [LiquidTabID] = []
     @State private var editMode: EditMode = .inactive
+    @State private var reorderRefreshToken: Int = 0
 
     private var isOrderOnly: Bool {
         windowLayout.isDesktopSidebarMode
@@ -952,6 +953,7 @@ struct NavbarSettingsSheet: View {
             } else {
                 if !localTabs.contains(tab) {
                     localTabs.append(tab)
+                    reorderRefreshToken &+= 1
                 }
                 let generator = UIImpactFeedbackGenerator(style: .light)
                 generator.impactOccurred()
@@ -964,6 +966,7 @@ struct NavbarSettingsSheet: View {
         generator.impactOccurred()
         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
             localTabs = [.home, .library, .radio, .search]
+            reorderRefreshToken &+= 1
         }
     }
 
@@ -1045,12 +1048,14 @@ struct NavbarSettingsSheet: View {
                             }
                         }
                         .padding(.vertical, 2)
+                        .moveDisabled(false)
                         .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .onMove { indices, newOffset in
                         localTabs.move(fromOffsets: indices, toOffset: newOffset)
                     }
                 }
+                .id("tabs_section_\(reorderRefreshToken)")
 
                 // Sektion "Weitere Optionen" wird NUR angezeigt, wenn Bearbeiten aktiv ist und inaktive Tabs vorhanden sind
                 if editMode == .active && !inactiveTabs.isEmpty {

@@ -122,7 +122,7 @@ public struct DesktopLiquidSidebarView: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isPressingTabsBlock)
             .animation(.spring(response: 0.38, dampingFraction: 0.78), value: activeTab)
             .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.45)
+                LongPressGesture(minimumDuration: 0.42)
                     .updating($isPressingTabsBlock) { current, state, _ in
                         state = current
                     }
@@ -132,11 +132,6 @@ public struct DesktopLiquidSidebarView: View {
                         onOpenNavbarSettings()
                     }
             )
-            .contextMenu {
-                Button(action: onOpenNavbarSettings) {
-                    Label("Reihenfolge ändern", systemImage: "arrow.up.arrow.down")
-                }
-            }
 
             Rectangle()
                 .fill(Color.white.opacity(0.08))
