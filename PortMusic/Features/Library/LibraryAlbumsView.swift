@@ -4,9 +4,16 @@ import SwiftUI
 public struct LibraryAlbumsView: View {
     public let serverURL: String
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.portIsDesktopSidebarMode) private var isDesktopSidebarMode
+
     @State private var albums: [DiscoveryAlbum] = []
     @State private var isLoading: Bool = true
     @State private var searchQuery: String = ""
+
+    private var isPhoneLandscape: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && verticalSizeClass == .compact
+    }
 
     public init(serverURL: String) {
         self.serverURL = serverURL
@@ -43,11 +50,12 @@ public struct LibraryAlbumsView: View {
                 .padding(.vertical, 50)
             } else {
                 LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 14),
-                        GridItem(.flexible(), spacing: 14)
-                    ],
-                    spacing: 16
+                    columns: PortResponsiveGrid.mediaColumns(
+                        isDesktopSidebarMode: isDesktopSidebarMode,
+                        isPhoneLandscape: isPhoneLandscape,
+                        spacing: 16
+                    ),
+                    spacing: 18
                 ) {
                     ForEach(filteredAlbums) { album in
                         NavigationLink(value: AppRoute.album(

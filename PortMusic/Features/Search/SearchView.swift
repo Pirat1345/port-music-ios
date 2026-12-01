@@ -799,7 +799,7 @@ public struct SearchView: View {
                 }
                 .padding(.horizontal, 20)
             } else if selectedFilter == "Künstler" {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
+                LazyVGrid(columns: PortResponsiveGrid.mediaColumns(isDesktopSidebarMode: isDesktopSidebarMode, isPhoneLandscape: isPhoneLandscape, spacing: 16), spacing: 16) {
                     ForEach(artists) { artist in
                         NavigationLink(value: AppRoute.artist(name: artist.name, coverUrl: artist.picture)) {
                             PortArtistCard(artist: artist, serverURL: serverURL)
@@ -809,7 +809,7 @@ public struct SearchView: View {
                 }
                 .padding(.horizontal, 20)
             } else if selectedFilter == "Alben" {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
+                LazyVGrid(columns: PortResponsiveGrid.mediaColumns(isDesktopSidebarMode: isDesktopSidebarMode, isPhoneLandscape: isPhoneLandscape, spacing: 16), spacing: 16) {
                     ForEach(albums) { album in
                         NavigationLink(value: AppRoute.album(id: album.id, title: album.title, artist: album.artist, coverUrl: album.cover)) {
                             PortAlbumCard(
@@ -837,7 +837,7 @@ public struct SearchView: View {
                 }
                 .padding(.horizontal, 20)
             } else if selectedFilter == "Playlists" {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
+                LazyVGrid(columns: PortResponsiveGrid.mediaColumns(isDesktopSidebarMode: isDesktopSidebarMode, isPhoneLandscape: isPhoneLandscape, spacing: 16), spacing: 16) {
                     ForEach(playlists) { playlist in
                         let sub = playlist.user ?? (playlist.nbTracks.map { "\($0) Songs" } ?? "Playlist")
                         NavigationLink(value: AppRoute.playlist(id: playlist.id, title: playlist.title, coverUrl: playlist.cover)) {

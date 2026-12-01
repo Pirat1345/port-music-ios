@@ -844,11 +844,12 @@ public struct LibraryView: View {
                 emptyPlaceholder(icon: "square.stack", message: "Noch keine Alben in der Bibliothek")
             } else {
                 LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 14),
-                        GridItem(.flexible(), spacing: 14)
-                    ],
-                    spacing: 16
+                    columns: PortResponsiveGrid.mediaColumns(
+                        isDesktopSidebarMode: isDesktopSidebarMode,
+                        isPhoneLandscape: isPhoneLandscape,
+                        spacing: 16
+                    ),
+                    spacing: 18
                 ) {
                     ForEach(uniqueAlbums) { album in
                         PortAlbumCard(

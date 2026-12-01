@@ -101,3 +101,26 @@ public enum PortHardwareMetrics {
         return (safeLeading, safeTrailing)
     }
 }
+
+/// Einheitliche adaptive Grid-Spalten für Playlists, Ordner, Alben und Künstler
+public enum PortResponsiveGrid {
+    public static func mediaColumns(isDesktopSidebarMode: Bool, isPhoneLandscape: Bool, spacing: CGFloat = 14) -> [GridItem] {
+        if isDesktopSidebarMode || UIDevice.current.userInterfaceIdiom == .pad {
+            return [GridItem(.adaptive(minimum: 156, maximum: 196), spacing: spacing)]
+        } else if isPhoneLandscape {
+            return Array(repeating: GridItem(.flexible(), spacing: spacing), count: 3)
+        } else {
+            return Array(repeating: GridItem(.flexible(), spacing: spacing), count: 2)
+        }
+    }
+
+    public static func artistCircleColumns(isDesktopSidebarMode: Bool, isPhoneLandscape: Bool, spacing: CGFloat = 14) -> [GridItem] {
+        if isDesktopSidebarMode || UIDevice.current.userInterfaceIdiom == .pad {
+            return [GridItem(.adaptive(minimum: 112, maximum: 144), spacing: spacing)]
+        } else if isPhoneLandscape {
+            return Array(repeating: GridItem(.flexible(), spacing: spacing), count: 5)
+        } else {
+            return Array(repeating: GridItem(.flexible(), spacing: spacing), count: 3)
+        }
+    }
+}

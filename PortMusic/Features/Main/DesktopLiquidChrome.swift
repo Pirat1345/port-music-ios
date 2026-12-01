@@ -81,12 +81,12 @@ public struct DesktopLiquidSidebarView: View {
             .padding(.top, 16 + topExtraInset)
             .padding(.bottom, 14)
 
-            // Hauptnavigation (echtes iOS 26 Liquid-Glass-Morphing & Long-Press für Reihenfolge)
-            PortVerticalGlassContainer(spacing: 4) {
+            // Hauptnavigation (schlicht, gut lesbar, sanft animierte Auswahl & Long-Press für Reihenfolge)
+            VStack(spacing: 4) {
                 ForEach(tabs) { tab in
                     let isSelected = (activeTab == tab)
                     Button {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                             onSelectTab(tab)
                         }
                     } label: {
@@ -107,10 +107,12 @@ public struct DesktopLiquidSidebarView: View {
                         .padding(.vertical, 9)
                         .background {
                             if isSelected {
-                                sidebarActiveGlassPill
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(Color.white.opacity(0.14))
+                                    .matchedGeometryEffect(id: "sidebar_active_tab_pill", in: sidebarTabNamespace)
                             }
                         }
-                        .contentShape(Capsule())
+                        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(PortTactileButtonStyle(pressedScale: 0.96))
                 }
@@ -367,46 +369,6 @@ public struct DesktopLiquidSidebarView: View {
                 Task { await reloadSidebarCollections() }
             }
         }
-    }
-
-    @ViewBuilder
-    private var sidebarActiveGlassPill: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Capsule()
-                .fill(Color.white.opacity(0.06))
-                .portLiquidGlassCapsule(interactive: false)
-                .portGlassEffectID("sidebar_active_tab_pill", in: sidebarTabNamespace)
-        } else {
-            legacySidebarActiveGlassPill
-        }
-        #else
-        legacySidebarActiveGlassPill
-        #endif
-    }
-
-    private var legacySidebarActiveGlassPill: some View {
-        Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay(
-                Capsule()
-                    .fill(Color.white.opacity(0.10))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(0.30), location: 0.0),
-                                .init(color: Color.white.opacity(0.06), location: 1.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.6
-                    )
-            )
-            .matchedGeometryEffect(id: "sidebar_active_tab_pill", in: sidebarTabNamespace)
     }
 
     private func reloadSidebarCollections() async {

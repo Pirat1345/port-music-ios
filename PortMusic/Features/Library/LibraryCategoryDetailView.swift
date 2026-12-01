@@ -34,8 +34,15 @@ public struct LibraryCategoryDetailView: View {
         case album = "Album"
     }
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.portIsDesktopSidebarMode) private var isDesktopSidebarMode
+
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
+
+    private var isPhoneLandscape: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && verticalSizeClass == .compact
+    }
 
     @State private var playlists: [DiscoveryPlaylist] = []
     @State private var folders: [LibraryFolder] = []
@@ -665,11 +672,12 @@ public struct LibraryCategoryDetailView: View {
                 }
             } else {
                 LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 14),
-                        GridItem(.flexible(), spacing: 14)
-                    ],
-                    spacing: 16
+                    columns: PortResponsiveGrid.mediaColumns(
+                        isDesktopSidebarMode: isDesktopSidebarMode,
+                        isPhoneLandscape: isPhoneLandscape,
+                        spacing: 16
+                    ),
+                    spacing: 18
                 ) {
                     // Lieblingssongs Kachel auf Hauptebene (analog Web LibraryPlaylistsPage)
                     if folderId == nil && searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1428,12 +1436,12 @@ public struct LibraryCategoryDetailView: View {
                 emptyPlaceholder(icon: "person.2", message: "Noch keine Künstler in deiner Mediathek")
             } else {
                 LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 14),
-                        GridItem(.flexible(), spacing: 14),
-                        GridItem(.flexible(), spacing: 14)
-                    ],
-                    spacing: 16
+                    columns: PortResponsiveGrid.artistCircleColumns(
+                        isDesktopSidebarMode: isDesktopSidebarMode,
+                        isPhoneLandscape: isPhoneLandscape,
+                        spacing: 16
+                    ),
+                    spacing: 18
                 ) {
                     ForEach(filtered) { artist in
                         NavigationLink(value: AppRoute.artist(name: artist.name, coverUrl: artist.picture)) {
