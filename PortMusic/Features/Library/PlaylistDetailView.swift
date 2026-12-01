@@ -131,7 +131,7 @@ public struct PlaylistDetailView: View {
 
                     // ── ACTION BUTTONS ROW ──
                     actionButtonsRow
-                        .frame(maxWidth: isDesktopSidebarMode ? 480 : .infinity)
+                        .frame(maxWidth: (isDesktopSidebarMode || UIDevice.current.userInterfaceIdiom == .pad) ? 480 : .infinity)
                         .padding(.horizontal, 20)
 
                     if isPlaylistDownloading || hasMissingOfflineTracks {

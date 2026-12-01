@@ -535,10 +535,35 @@ public struct DesktopLiquidSidebarView: View {
     public let tabs: [LiquidTabID]
     public let activeTab: LiquidTabID
     public let topExtraInset: CGFloat
+    public let sidebarWidth: CGFloat
     public let onSelectTab: (LiquidTabID) -> Void
     public let onNavigateRoute: (AppRoute) -> Void
     public let onOpenProfile: () -> Void
     public let onOpenNavbarSettings: () -> Void
+
+    public init(
+        serverURL: String,
+        user: UserProfile,
+        tabs: [LiquidTabID],
+        activeTab: LiquidTabID,
+        topExtraInset: CGFloat,
+        sidebarWidth: CGFloat = 244,
+        onSelectTab: @escaping (LiquidTabID) -> Void,
+        onNavigateRoute: @escaping (AppRoute) -> Void,
+        onOpenProfile: @escaping () -> Void,
+        onOpenNavbarSettings: @escaping () -> Void
+    ) {
+        self.serverURL = serverURL
+        self.user = user
+        self.tabs = tabs
+        self.activeTab = activeTab
+        self.topExtraInset = topExtraInset
+        self.sidebarWidth = sidebarWidth
+        self.onSelectTab = onSelectTab
+        self.onNavigateRoute = onNavigateRoute
+        self.onOpenProfile = onOpenProfile
+        self.onOpenNavbarSettings = onOpenNavbarSettings
+    }
 
     @ObservedObject private var session = SessionManager.shared
     @ObservedObject private var favoritesManager = FavoritesManager.shared
@@ -840,7 +865,7 @@ public struct DesktopLiquidSidebarView: View {
             }
             .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
         }
-        .frame(width: 244)
+        .frame(width: sidebarWidth)
         .frame(maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 26, style: .continuous)
@@ -889,6 +914,7 @@ public struct DesktopLiquidSidebarView: View {
 
 public struct DesktopLiquidPlayerBar: View {
     public let serverURL: String
+    public let availableWidth: CGFloat
     public let onOpenFullscreen: (FullscreenPlayerView.SidePanelMode) -> Void
     public let onNavigateArtist: (String) -> Void
 
@@ -901,10 +927,12 @@ public struct DesktopLiquidPlayerBar: View {
 
     public init(
         serverURL: String,
+        availableWidth: CGFloat = 900,
         onOpenFullscreen: @escaping (FullscreenPlayerView.SidePanelMode) -> Void,
         onNavigateArtist: @escaping (String) -> Void
     ) {
         self.serverURL = serverURL
+        self.availableWidth = availableWidth
         self.onOpenFullscreen = onOpenFullscreen
         self.onNavigateArtist = onNavigateArtist
     }
@@ -913,8 +941,9 @@ public struct DesktopLiquidPlayerBar: View {
         if let track = player.currentTrack {
             let isLive = track.isLive
             let isFav = favoritesManager.isFavorite(trackId: track.id)
+            let isCompactDesktopBar = availableWidth < 680
 
-            HStack(spacing: 14) {
+            HStack(spacing: isCompactDesktopBar ? 8 : 14) {
                 // LINKS: Cover + Titel (öffnet Big Picture) + Interpret + Favorit
                 HStack(spacing: 10) {
                     Button {
@@ -965,13 +994,13 @@ public struct DesktopLiquidPlayerBar: View {
                         .buttonStyle(PortTactileButtonStyle(pressedScale: 0.85))
                     }
                 }
-                .frame(minWidth: 170, maxWidth: 265, alignment: .leading)
+                .frame(minWidth: isCompactDesktopBar ? 115 : 165, maxWidth: isCompactDesktopBar ? 190 : 265, alignment: .leading)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 // MITTE: Transport + Isolierter Scrubber
                 VStack(spacing: 4) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: isCompactDesktopBar ? 4 : 10) {
                         Button {
                             guard !isLive else { return }
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1051,12 +1080,12 @@ public struct DesktopLiquidPlayerBar: View {
 
                     DesktopLiquidScrubberView(isLive: isLive)
                 }
-                .frame(maxWidth: 420)
+                .frame(maxWidth: isCompactDesktopBar ? 250 : 420)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
-                // RECHTS: Lyrics, Queue, Lautstärke, Big Picture Vollbild
-                HStack(spacing: 6) {
+                // RECHTS: Lyrics, Queue, Lautstärke (ab 680pt), Big Picture Vollbild
+                HStack(spacing: isCompactDesktopBar ? 4 : 6) {
                     Button {
                         guard !isLive else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1083,35 +1112,37 @@ public struct DesktopLiquidPlayerBar: View {
                     }
                     .buttonStyle(PortTactileButtonStyle())
 
-                    HStack(spacing: 6) {
-                        Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color.white.opacity(0.60))
+                    if !isCompactDesktopBar {
+                        HStack(spacing: 6) {
+                            Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(Color.white.opacity(0.60))
 
-                        GeometryReader { vGeo in
-                            let w = max(1, vGeo.size.width)
-                            let pct = CGFloat(max(0, min(1, volume)))
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.white.opacity(0.20))
-                                    .frame(height: 4)
-                                Capsule()
-                                    .fill(Color.white.opacity(0.88))
-                                    .frame(width: w * pct, height: 4)
+                            GeometryReader { vGeo in
+                                let w = max(1, vGeo.size.width)
+                                let pct = CGFloat(max(0, min(1, volume)))
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.20))
+                                        .frame(height: 4)
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.88))
+                                        .frame(width: w * pct, height: 4)
+                                }
+                                .frame(height: 22)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 0)
+                                        .onChanged { val in
+                                            let next = Float(max(0, min(1, val.location.x / w)))
+                                            volume = next
+                                            volumeManager.setVolume(next)
+                                            player.setVolume(next)
+                                        }
+                                )
                             }
-                            .frame(height: 22)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { val in
-                                        let next = Float(max(0, min(1, val.location.x / w)))
-                                        volume = next
-                                        volumeManager.setVolume(next)
-                                        player.setVolume(next)
-                                    }
-                            )
+                            .frame(width: 68, height: 22)
                         }
-                        .frame(width: 68, height: 22)
                     }
 
                     Button {
@@ -1126,11 +1157,11 @@ public struct DesktopLiquidPlayerBar: View {
                     }
                     .buttonStyle(PortTactileButtonStyle())
                 }
-                .frame(minWidth: 185, maxWidth: 255, alignment: .trailing)
+                .frame(minWidth: isCompactDesktopBar ? 102 : 185, maxWidth: isCompactDesktopBar ? 136 : 255, alignment: .trailing)
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, isCompactDesktopBar ? 14 : 18)
             .frame(height: 68)
-            .frame(maxWidth: 960)
+            .frame(maxWidth: min(960, max(320, availableWidth)))
             // Wichtig: Liquid Glass als reinen Hintergrund ohne interactive()-Wrapper auf Container-Ebene,
             // damit alle inneren Buttons/Gesten unter iOS 26 verzögerungsfrei auslösen!
             .background(

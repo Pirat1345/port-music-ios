@@ -7,6 +7,7 @@ public struct AlbumDetailView: View {
     public let initialCover: String?
     public let serverURL: String
 
+    @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @State private var albumData: DiscoveryAlbumDetailData? = nil
@@ -85,6 +86,7 @@ public struct AlbumDetailView: View {
 
                     // ── ACTION BUTTONS ──
                     actionButtonsRow
+                        .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 480 : .infinity)
                         .padding(.horizontal, 20)
 
                     // ── TRACKLIST OR LOADING ──
@@ -99,7 +101,7 @@ public struct AlbumDetailView: View {
                     }
 
                     // Puffer fuer Minibar & TabBar
-                    Spacer(minLength: 120)
+                    Spacer(minLength: bottomReserveHeight)
                 }
             }
             .refreshable {

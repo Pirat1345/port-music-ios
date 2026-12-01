@@ -116,6 +116,7 @@ public struct MainTabView: View {
     @State private var showUserProfileSheet: Bool = false
     @State private var isOrderOnlyNavbarSheet: Bool = false
     @State private var isKeyboardVisible: Bool = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var homePath: [AppRoute] = []
     @State private var libraryPath: [AppRoute] = []
     @State private var radioPath: [AppRoute] = []
@@ -133,7 +134,12 @@ public struct MainTabView: View {
     public var body: some View {
         GeometryReader { rootGeo in
             let isPad = (UIDevice.current.userInterfaceIdiom == .pad)
-            let isDesktopSidebarMode = isPad && rootGeo.size.width >= 720
+            let isDesktopSidebarMode = isPad && rootGeo.size.width >= 820
+            let sidebarWidth: CGFloat = rootGeo.size.width >= 1020 ? 244 : 210
+            let desktopContentWidth = max(320, rootGeo.size.width - (sidebarWidth + 12))
+            let expectsBottomTabBar = !isPad || (horizontalSizeClass == .compact)
+            let allowScrollMinimize = scrollMinimizeEnabled && expectsBottomTabBar && !isDesktopSidebarMode
+            let effectiveIsMinimized = isMinimized && expectsBottomTabBar && !isDesktopSidebarMode
             let isPhoneLandscape = !isPad && rootGeo.size.width > rootGeo.size.height
             let floatingTopExtra = PortHardwareMetrics.floatingWindowTopExtra(
                 containerSize: rootGeo.size,
@@ -141,7 +147,7 @@ public struct MainTabView: View {
             )
             let landscapeSideInsets = PortHardwareMetrics.phoneLandscapeHorizontalInsets(containerSize: rootGeo.size)
             let compactCircleSide: CGFloat = isPhoneLandscape ? 52 : 62
-            let reserveBottomHeight: CGFloat = isDesktopSidebarMode ? 112 : (isPhoneLandscape ? 115 : 160)
+            let reserveBottomHeight: CGFloat = isDesktopSidebarMode ? 112 : (!expectsBottomTabBar ? 96 : (isPhoneLandscape ? 115 : 160))
 
             ZStack(alignment: .bottom) {
                 if isDesktopSidebarMode {
@@ -153,6 +159,7 @@ public struct MainTabView: View {
                             tabs: currentTabsList,
                             activeTab: activeLiquidTab,
                             topExtraInset: floatingTopExtra,
+                            sidebarWidth: sidebarWidth,
                             onSelectTab: { tab in
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 if activeLiquidTab == tab {
@@ -177,7 +184,7 @@ public struct MainTabView: View {
                             ZStack {
                                 ForEach(currentTabsList) { tab in
                                     let isActive = (activeLiquidTab == tab)
-                                    tabContent(for: tab)
+                                    tabContent(for: tab, isDesktopMode: true)
                                         .opacity(isActive ? 1 : 0)
                                         .allowsHitTesting(isActive)
                                         .zIndex(isActive ? 1 : 0)
@@ -189,6 +196,7 @@ public struct MainTabView: View {
                             if player.currentTrack != nil {
                                 DesktopLiquidPlayerBar(
                                     serverURL: serverURL,
+                                    availableWidth: max(320, desktopContentWidth - 40),
                                     onOpenFullscreen: { panel in
                                         fullscreenInitialSidePanel = panel
                                         withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
@@ -208,9 +216,10 @@ public struct MainTabView: View {
                                 .zIndex(50)
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(width: rootGeo.size.width, height: rootGeo.size.height)
+                    .clipped()
                     .background(
                         DesktopAmbientBackdropView(initialSpec: activeTabAmbientSpec)
                             .ignoresSafeArea()
@@ -219,7 +228,7 @@ public struct MainTabView: View {
                     // ── Kompakte Ansicht (iPhone & kleines iPad-Fenster / Split View) ──
                     TabView(selection: $activeLiquidTab) {
                         ForEach(currentTabsList) { tab in
-                            tabContent(for: tab)
+                            tabContent(for: tab, isDesktopMode: false)
                                 .tabItem {
                                     if iconsOnly {
                                         Image(systemName: tab.iconName(isSelected: activeLiquidTab == tab))
@@ -228,11 +237,11 @@ public struct MainTabView: View {
                                     }
                                 }
                                 .tag(tab)
-                                .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
+                                .toolbar((effectiveIsMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
                         }
                     }
                     .id("main_tabview_\(customTabsRaw)_\(iconsOnly)")
-                    .toolbar((isMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
+                    .toolbar((effectiveIsMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
                     .background(
                         TabBarLongPressModifier(
                             tabsKey: "\(customTabsRaw)_\(iconsOnly)",
@@ -251,7 +260,7 @@ public struct MainTabView: View {
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 36)
                             .onChanged { val in
-                                guard scrollMinimizeEnabled else { return }
+                                guard allowScrollMinimize else { return }
                                 let dy = val.translation.height
                                 let absDy = abs(dy)
                                 let absDx = abs(val.translation.width)
@@ -278,10 +287,10 @@ public struct MainTabView: View {
                     )
 
                     // ── Dynamische Steuerelement-Leiste (Organischer, fließender Übergang zwischen Vollmodus & Minimiertem Modus) ──
-                    if isMinimized || player.currentTrack != nil {
+                    if effectiveIsMinimized || player.currentTrack != nil {
                         PortBottomGlassContainer(spacing: isPhoneLandscape ? 10 : 12) {
                             // 1. Linker Kreis: Aktiver Tab
-                            if isMinimized {
+                            if effectiveIsMinimized {
                                 let isSearch = (activeLiquidTab == .search)
                                 let leftTab = isSearch ? previousLiquidTab : activeLiquidTab
 
@@ -335,7 +344,7 @@ public struct MainTabView: View {
                             if player.currentTrack != nil {
                                 PlayerBarView(
                                     serverURL: serverURL,
-                                    isInline: isMinimized,
+                                    isInline: effectiveIsMinimized,
                                     compactHeight: isPhoneLandscape,
                                     onOpenFullscreen: {
                                         fullscreenInitialSidePanel = .none
@@ -364,12 +373,12 @@ public struct MainTabView: View {
                                         Label("Benutzerprofil", systemImage: "person.crop.circle")
                                     }
                                 }
-                            } else if isMinimized {
+                            } else if effectiveIsMinimized {
                                 Spacer()
                             }
 
                             // 3. Rechter Kreis: Die Suche
-                            if isMinimized {
+                            if effectiveIsMinimized {
                                 SearchApartCircle(
                                     isSelected: activeLiquidTab == .search,
                                     size: compactCircleSide,
@@ -407,14 +416,14 @@ public struct MainTabView: View {
                                 )
                             }
                         }
-                        .frame(maxWidth: isPhoneLandscape ? 500 : .infinity)
+                        .frame(maxWidth: isPhoneLandscape ? 500 : (isPad ? 620 : .infinity))
                         .padding(.leading, max(16, landscapeSideInsets.leading))
                         .padding(.trailing, max(16, landscapeSideInsets.trailing))
-                        .padding(.bottom, isMinimized ? minimizedBarBottomPadding : resolvedCompactMiniPlayerBottomPadding(containerSize: rootGeo.size, safeBottom: rootGeo.safeAreaInsets.bottom, isPad: isPad))
+                        .padding(.bottom, effectiveIsMinimized ? minimizedBarBottomPadding : resolvedCompactMiniPlayerBottomPadding(containerSize: rootGeo.size, safeBottom: rootGeo.safeAreaInsets.bottom, isPad: isPad, expectsBottomTabBar: expectsBottomTabBar))
                         .scaleEffect(showFullscreenPlayer ? 0.94 : 1.0, anchor: .bottom)
                         .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
                         .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
-                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isMinimized)
+                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: effectiveIsMinimized)
                         .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
                     }
@@ -454,8 +463,16 @@ public struct MainTabView: View {
                 }
             }
             .onChange(of: isDesktopSidebarMode) { newValue in
+                if newValue {
+                    isMinimized = false
+                }
                 DispatchQueue.main.async {
                     PortWindowLayoutState.shared.isDesktopSidebarMode = newValue
+                }
+            }
+            .onChange(of: expectsBottomTabBar) { expectsBottom in
+                if !expectsBottom {
+                    isMinimized = false
                 }
             }
         }
@@ -531,7 +548,17 @@ public struct MainTabView: View {
     }
 
     // MARK: - Dynamischer vertikaler Abstand für den schwebenden MiniPlayer bündig über der nativen Tab-Leiste
-    private func resolvedCompactMiniPlayerBottomPadding(containerSize: CGSize, safeBottom: CGFloat, isPad: Bool) -> CGFloat {
+    private func resolvedCompactMiniPlayerBottomPadding(
+        containerSize: CGSize,
+        safeBottom: CGFloat,
+        isPad: Bool,
+        expectsBottomTabBar: Bool
+    ) -> CGFloat {
+        // Im iPad-Stage-Manager / Split-View (regular) sitzt die TabBar oben als schwebende Pill:
+        // unten gibt es keine Leiste, der MiniPlayer ruht also direkt bündig am unteren Rand.
+        guard expectsBottomTabBar else {
+            return max(safeBottom, 14)
+        }
         if measuredTabBarTopFromBottom > 10 {
             return measuredTabBarTopFromBottom + 8
         }
@@ -691,11 +718,11 @@ public struct MainTabView: View {
 
     // MARK: - Dynamische Tab-Inhalte
     @ViewBuilder
-    private func desktopConfiguredRoot<Content: View>(tab: LiquidTabID, @ViewBuilder _ content: () -> Content) -> some View {
+    private func desktopConfiguredRoot<Content: View>(tab: LiquidTabID, isDesktopMode: Bool, @ViewBuilder _ content: () -> Content) -> some View {
         content()
             .background(
                 PortDesktopNavigationConfigurator(
-                    isEnabled: isDesktopSidebarMode,
+                    isEnabled: isDesktopMode,
                     isActiveTab: activeLiquidTab == tab
                 )
             )
@@ -705,35 +732,35 @@ public struct MainTabView: View {
     }
 
     @ViewBuilder
-    private func tabContent(for tab: LiquidTabID) -> some View {
+    private func tabContent(for tab: LiquidTabID, isDesktopMode: Bool) -> some View {
         switch tab {
         case .home:
             NavigationStack(path: $homePath) {
-                desktopConfiguredRoot(tab: .home) {
+                desktopConfiguredRoot(tab: .home, isDesktopMode: isDesktopMode) {
                     HomeView(serverURL: serverURL, user: user)
                 }
             }
         case .library:
             NavigationStack(path: $libraryPath) {
-                desktopConfiguredRoot(tab: .library) {
+                desktopConfiguredRoot(tab: .library, isDesktopMode: isDesktopMode) {
                     LibraryView(serverURL: serverURL, user: user)
                 }
             }
         case .radio:
             NavigationStack(path: $radioPath) {
-                desktopConfiguredRoot(tab: .radio) {
+                desktopConfiguredRoot(tab: .radio, isDesktopMode: isDesktopMode) {
                     RadioBrowserView(serverURL: serverURL)
                 }
             }
         case .search:
             NavigationStack(path: $searchPath) {
-                desktopConfiguredRoot(tab: .search) {
+                desktopConfiguredRoot(tab: .search, isDesktopMode: isDesktopMode) {
                     SearchView(serverURL: serverURL, user: session.currentUser ?? user, navigationPath: $searchPath)
                 }
             }
         case .podcasts:
             NavigationStack(path: $podcastsPath) {
-                desktopConfiguredRoot(tab: .podcasts) {
+                desktopConfiguredRoot(tab: .podcasts, isDesktopMode: isDesktopMode) {
                     PodcastsDiscoverView(serverURL: serverURL)
                 }
             }
@@ -785,14 +812,14 @@ final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func reportTabBarGeometry(_ tabBar: UITabBar) {
-        guard !tabBar.isHidden,
-              tabBar.bounds.height > 0,
-              let win = tabBar.window,
+        guard let win = tabBar.window,
               win.bounds.height > 0 else { return }
 
         let rectInWin = tabBar.convert(tabBar.bounds, to: win)
-        let distFromBottom = max(0, win.bounds.height - rectInWin.minY)
-        guard distFromBottom > 10, abs(distFromBottom - lastReportedTabBarInset) > 0.5 else { return }
+        let isBottomBar = !tabBar.isHidden && tabBar.alpha > 0.05 && tabBar.bounds.height > 0 && rectInWin.minY > (win.bounds.height * 0.52)
+        let distFromBottom = isBottomBar ? max(0, win.bounds.height - rectInWin.minY) : 0
+
+        guard abs(distFromBottom - lastReportedTabBarInset) > 0.5 else { return }
         lastReportedTabBarInset = distFromBottom
         DispatchQueue.main.async { [weak self] in
             self?.onTabBarInsetMeasured?(distFromBottom)
