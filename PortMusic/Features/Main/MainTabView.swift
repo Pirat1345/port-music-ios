@@ -442,6 +442,18 @@ public struct MainTabView: View {
             .environment(\.portIsDesktopSidebarMode, isDesktopSidebarMode)
             .environment(\.portExtraTopInset, floatingTopExtra)
             .environment(\.portBottomBarReserveHeight, reserveBottomHeight)
+            .onAppear {
+                DispatchQueue.main.async {
+                    if PortWindowLayoutState.shared.isDesktopSidebarMode != isDesktopSidebarMode {
+                        PortWindowLayoutState.shared.isDesktopSidebarMode = isDesktopSidebarMode
+                    }
+                }
+            }
+            .onChange(of: isDesktopSidebarMode) { newValue in
+                DispatchQueue.main.async {
+                    PortWindowLayoutState.shared.isDesktopSidebarMode = newValue
+                }
+            }
         }
         .sheet(isPresented: $showUserProfileSheet) {
             SettingsMainView(user: session.currentUser ?? user, serverURL: serverURL, onLogout: onLogout)
@@ -450,8 +462,7 @@ public struct MainTabView: View {
             NavbarSettingsSheet(
                 iconsOnly: $iconsOnly,
                 scrollMinimize: $scrollMinimizeEnabled,
-                customTabsRaw: $customTabsRaw,
-                orderOnly: isOrderOnlyNavbarSheet
+                customTabsRaw: $customTabsRaw
             )
         }
         .onChange(of: customTabsRaw) { _ in
@@ -881,12 +892,12 @@ private struct SearchApartCircle: View {
     }
 }
 
-// MARK: - Navbar Settings Sheet (Tab-Konfiguration & Anzeigeeinstellungen)
+// MARK: - Navbar Settings Sheet (Tab-Konfiguration & Anzeigeeinstellungen, live-reaktiv auf Fenstergröße)
 struct NavbarSettingsSheet: View {
     @Binding var iconsOnly: Bool
     @Binding var scrollMinimize: Bool
     @Binding var customTabsRaw: String
-    var orderOnly: Bool = false
+    @ObservedObject private var windowLayout = PortWindowLayoutState.shared
     @Environment(\.dismiss) private var dismiss
 
     // Lokaler Zustand: Änderungen werden erst beim Schließen des Menüs ("Fertig") übernommen
@@ -894,6 +905,10 @@ struct NavbarSettingsSheet: View {
     @State private var localScrollMinimize: Bool = false
     @State private var localTabs: [LiquidTabID] = []
     @State private var editMode: EditMode = .inactive
+
+    private var isOrderOnly: Bool {
+        windowLayout.isDesktopSidebarMode
+    }
 
     private var inactiveTabs: [LiquidTabID] {
         let current = Set(localTabs)
@@ -955,19 +970,21 @@ struct NavbarSettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if !orderOnly {
-                    Section(header: Text("Anzeigevariante").foregroundColor(.white.opacity(0.60))) {
+                if !isOrderOnly {
+                    Section(header: Text("Handy- & Kompakt-Leiste").foregroundColor(.white.opacity(0.60))) {
                         Toggle("Nur Icons anzeigen (ohne Text)", isOn: $localIconsOnly)
+                            .tint(Color(hex: "#30d158"))
+
+                        Toggle("Beim Scrollen minimieren", isOn: $localScrollMinimize)
                             .tint(Color(hex: "#30d158"))
                     }
 
-                    Section(header: Text("Scroll-Verhalten").foregroundColor(.white.opacity(0.60))) {
-                        Toggle("Beim Scrollen minimieren", isOn: $localScrollMinimize)
-                            .tint(Color(hex: "#30d158"))
-                        Text("Schrumpft die Leiste beim Scrollen nach unten wie in Octave in zwei Kreise und dockt die Minibar direkt dazwischen ein.")
+                    Section {
+                        Text("Schrumpft die untere Leiste im Handy-/Kompakt-Format beim Scrollen nach unten in zwei Kreise und dockt die Minibar direkt dazwischen ein.")
                             .font(.system(size: 12))
                             .foregroundColor(Color.white.opacity(0.50))
                     }
+                    .listRowBackground(Color.clear)
                 }
 
                 Section(
@@ -976,7 +993,7 @@ struct NavbarSettingsSheet: View {
                             Text("Angezeigte Tabs")
                                 .foregroundColor(.white.opacity(0.60))
                             Spacer()
-                            if !orderOnly {
+                            if !isOrderOnly {
                                 Button(action: {
                                     let generator = UIImpactFeedbackGenerator(style: .light)
                                     generator.impactOccurred()
@@ -1088,7 +1105,8 @@ struct NavbarSettingsSheet: View {
                 }
             }
             .environment(\.editMode, $editMode)
-            .navigationTitle(orderOnly ? "Reihenfolge ändern" : "Navigationsleiste")
+            .animation(.spring(response: 0.32, dampingFraction: 0.84), value: isOrderOnly)
+            .navigationTitle(isOrderOnly ? "Reihenfolge ändern" : "Navigationsleiste")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1102,9 +1120,7 @@ struct NavbarSettingsSheet: View {
             .onAppear {
                 localIconsOnly = iconsOnly
                 localScrollMinimize = scrollMinimize
-                if orderOnly {
-                    editMode = .active
-                }
+                editMode = isOrderOnly ? .active : .inactive
                 let rawIds = customTabsRaw.split(separator: ",").map(String.init)
                 let parsed = rawIds.compactMap { id -> LiquidTabID? in
                     if id == "new" { return .podcasts }
@@ -1117,6 +1133,11 @@ struct NavbarSettingsSheet: View {
                     }
                 }
                 localTabs = unique.isEmpty ? [.home, .library, .radio, .search] : unique
+            }
+            .onChange(of: windowLayout.isDesktopSidebarMode) { newDesktop in
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                    editMode = newDesktop ? .active : .inactive
+                }
             }
             .onDisappear {
                 commitChanges()

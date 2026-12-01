@@ -30,6 +30,15 @@ public extension EnvironmentValues {
     }
 }
 
+/// Live-Status des Hauptfensters (aktualisiert Sheets wie Einstellungen beim Verkleinern/Vergrößern sofort mit)
+@MainActor
+public final class PortWindowLayoutState: ObservableObject {
+    public static let shared = PortWindowLayoutState()
+    @Published public var isDesktopSidebarMode: Bool = false
+
+    private init() {}
+}
+
 /// Hardware-Metriken für Dynamic Island, Notch und iPadOS-Fenstermodus (Stage Manager / Split View)
 public enum PortHardwareMetrics {
     public static func activeWindowScene() -> UIWindowScene? {

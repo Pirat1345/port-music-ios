@@ -136,6 +136,42 @@ public struct PortBottomGlassContainer<Content: View>: View {
     }
 }
 
+public struct PortVerticalGlassContainer<Content: View>: View {
+    public let spacing: CGFloat
+    public let useLiquidGlass: Bool
+    @ViewBuilder public let content: () -> Content
+
+    public init(
+        spacing: CGFloat = 6,
+        useLiquidGlass: Bool = true,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.spacing = spacing
+        self.useLiquidGlass = useLiquidGlass
+        self.content = content
+    }
+
+    public var body: some View {
+        #if compiler(>=6.2)
+        if useLiquidGlass, #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                VStack(spacing: spacing) {
+                    content()
+                }
+            }
+        } else {
+            VStack(spacing: spacing) {
+                content()
+            }
+        }
+        #else
+        VStack(spacing: spacing) {
+            content()
+        }
+        #endif
+    }
+}
+
 public extension View {
     @ViewBuilder
     func portLiquidGlassCapsule(interactive: Bool = true, enabled: Bool = true) -> some View {

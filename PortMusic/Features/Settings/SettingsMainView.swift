@@ -10,6 +10,7 @@ public struct SettingsMainView: View {
     @ObservedObject private var profileManager = ServerProfileManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
+    @ObservedObject private var windowLayout = PortWindowLayoutState.shared
 
     @AppStorage("ui_haptics_enabled") private var hapticsEnabled: Bool = true
     @AppStorage("ui_keep_screen_awake") private var keepScreenAwake: Bool = false
@@ -275,9 +276,12 @@ public struct SettingsMainView: View {
                             Button(action: { showNavbarSheet = true }) {
                                 HStack(spacing: 12) {
                                     appleIcon("dock.rectangle", color: Color(hex: "#0a84ff"))
-                                    Text("Navigationsleiste")
+                                    Text(windowLayout.isDesktopSidebarMode ? "Seitenleiste & Tabs" : "Navigationsleiste")
                                         .foregroundColor(.white)
                                     Spacer()
+                                    Text(windowLayout.isDesktopSidebarMode ? "Reihenfolge" : "Stil & Tabs")
+                                        .font(.system(size: 13.5))
+                                        .foregroundColor(.secondary)
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 13, weight: .semibold))
                                         .foregroundColor(Color(white: 0.40))
@@ -335,6 +339,34 @@ public struct SettingsMainView: View {
                     .listRowBackground(Color(white: 0.11))
                 }
 
+                // 4b. Handy- & Kompakt-Leiste (nur im Handy-Format bzw. kleinen iPad-Fenster sichtbar, reagiert live)
+                let showCompactOptions = !windowLayout.isDesktopSidebarMode && matches("icon", "text", "scroll", "minimieren", "leiste", "kompakt", "handy")
+                if showCompactOptions {
+                    Section(
+                        header: Text("Handy- & Kompakt-Leiste"),
+                        footer: Text("Gilt für das iPhone und schmale iPad-Fenster. Im iPad-Vollbild wird stattdessen die Seitenleiste angezeigt.")
+                    ) {
+                        Toggle(isOn: $iconsOnly) {
+                            HStack(spacing: 12) {
+                                appleIcon("square.grid.2x2", color: Color(hex: "#32ade6"))
+                                Text("Nur Icons anzeigen (ohne Text)")
+                                    .foregroundColor(.white)
+                            }
+                        }
+                        .tint(Color(hex: "#30d158"))
+
+                        Toggle(isOn: $scrollMinimize) {
+                            HStack(spacing: 12) {
+                                appleIcon("arrow.up.and.down", color: Color(hex: "#30d158"))
+                                Text("Beim Scrollen minimieren")
+                                    .foregroundColor(.white)
+                            }
+                        }
+                        .tint(Color(hex: "#30d158"))
+                    }
+                    .listRowBackground(Color(white: 0.11))
+                }
+
                 // 5. Sicherheit & Info
                 devicesAndInfoSection
 
@@ -370,12 +402,12 @@ public struct SettingsMainView: View {
                     .foregroundColor(.white)
                 }
             }
+            .animation(.spring(response: 0.32, dampingFraction: 0.84), value: windowLayout.isDesktopSidebarMode)
             .sheet(isPresented: $showNavbarSheet) {
                 NavbarSettingsSheet(
                     iconsOnly: $iconsOnly,
                     scrollMinimize: $scrollMinimize,
-                    customTabsRaw: $customTabsRaw,
-                    orderOnly: UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+                    customTabsRaw: $customTabsRaw
                 )
             }
             .alert("Abmelden?", isPresented: $showLogoutAlert) {
