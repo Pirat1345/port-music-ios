@@ -78,7 +78,7 @@ public struct AppleCategoryDetailView: View {
         var seenIds = Set<String>()
         if let sections = categoryData?.sections {
             for section in sections {
-                for item in section.items where item.kind == "track" {
+                for item in section.items where item.resolvedKind == .track {
                     let t = item.toTrack()
                     if seenIds.insert(t.id).inserted {
                         result.append(t)
@@ -525,8 +525,8 @@ public struct AppleCategoryDetailView: View {
     // MARK: - Section Renderer
     @ViewBuilder
     private func renderSection(_ section: AppleCategorySection) -> some View {
-        let tracks = section.items.filter { $0.kind == "track" }
-        let otherItems = section.items.filter { $0.kind != "track" }
+        let tracks = section.items.filter { $0.resolvedKind == .track }
+        let otherItems = section.items.filter { $0.resolvedKind != .track }
 
         VStack(alignment: .leading, spacing: 12) {
             Text(section.title)
@@ -537,7 +537,7 @@ public struct AppleCategoryDetailView: View {
             if !tracks.isEmpty {
                 let trackModels = tracks.map { $0.toTrack() }
                 LazyVStack(spacing: 4) {
-                    ForEach(Array(trackModels.enumerated()), id: \.element.id) { index, track in
+                    ForEach(Array(trackModels.enumerated()), id: \.offset) { index, track in
                         TrackRowView(
                             track: track,
                             index: index,
@@ -557,7 +557,8 @@ public struct AppleCategoryDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 14) {
                         ForEach(otherItems) { item in
-                            if item.kind == "artist" {
+                            switch item.resolvedKind {
+                            case .artist:
                                 NavigationLink(value: AppRoute.artist(name: item.title, coverUrl: item.cover)) {
                                     VStack(spacing: 8) {
                                         PortCoverImage(
@@ -577,7 +578,7 @@ public struct AppleCategoryDetailView: View {
                                     }
                                 }
                                 .buttonStyle(PlainButtonStyle())
-                            } else if item.kind == "album" {
+                            case .album:
                                 let cleanId = item.id.replacingOccurrences(of: "^apple:", with: "", options: .regularExpression)
                                 NavigationLink(value: AppRoute.album(id: cleanId, title: item.title, artist: item.subtitle, coverUrl: item.cover)) {
                                     PortAlbumCard(
@@ -601,7 +602,7 @@ public struct AppleCategoryDetailView: View {
                                     )
                                 }
                                 .buttonStyle(PlainButtonStyle())
-                            } else {
+                            case .playlist:
                                 let cleanId = item.id.replacingOccurrences(of: "^apple:", with: "", options: .regularExpression)
                                 NavigationLink(value: AppRoute.playlist(id: cleanId, title: item.title, coverUrl: item.cover)) {
                                     PortTrackCard(
@@ -625,6 +626,20 @@ public struct AppleCategoryDetailView: View {
                                     )
                                 }
                                 .buttonStyle(PlainButtonStyle())
+                            case .track:
+                                let track = item.toTrack()
+                                PortTrackCard(
+                                    title: item.title,
+                                    subtitle: item.subtitle ?? "Song",
+                                    coverUrl: item.cover,
+                                    serverURL: serverURL,
+                                    onTap: {
+                                        player.play(track: track, from: [track], serverURL: serverURL)
+                                    },
+                                    onPlay: {
+                                        player.play(track: track, from: [track], serverURL: serverURL)
+                                    }
+                                )
                             }
                         }
                     }

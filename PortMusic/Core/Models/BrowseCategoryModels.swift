@@ -436,6 +436,13 @@ public struct AppleCategorySection: Codable, Identifiable {
     }
 }
 
+public enum AppleCategoryResolvedKind: Equatable {
+    case track
+    case album
+    case playlist
+    case artist
+}
+
 public struct AppleCategorySectionItem: Codable, Identifiable {
     public let id: String
     public let title: String
@@ -451,9 +458,37 @@ public struct AppleCategorySectionItem: Codable, Identifiable {
         self.kind = kind
     }
 
+    /// Normalisiert Apple-Music-contentDescriptor-Typen ("song", "songs", "musicVideo", "music-video",
+    /// "playlist", "album", "artist", etc.) analog Web-UI (CategoryPage.tsx).
+    public var resolvedKind: AppleCategoryResolvedKind {
+        let k = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanId = id
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^apple:", with: "", options: .regularExpression)
+
+        if k == "artist" || k == "artists" || cleanId.hasPrefix("artist:") {
+            return .artist
+        }
+        if k == "album" || k == "albums" || cleanId.hasPrefix("album:") {
+            return .album
+        }
+        if k == "playlist" || k == "playlists" || k == "curator" || cleanId.hasPrefix("pl.") {
+            return .playlist
+        }
+        return .track
+    }
+
     public func toTrack() -> Track {
-        Track(
-            id: id,
+        let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveId: String
+        if !trimmedId.isEmpty {
+            effectiveId = trimmedId
+        } else {
+            let q = "\(title) \(subtitle ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+            effectiveId = "search:\(q)"
+        }
+        return Track(
+            id: effectiveId,
             title: title,
             artist: subtitle ?? "Port Music",
             coverUrl: cover
