@@ -184,6 +184,7 @@ public struct MainTabView: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipShape(Rectangle())
 
                             if player.currentTrack != nil {
                                 DesktopLiquidPlayerBar(
@@ -211,7 +212,8 @@ public struct MainTabView: View {
                     }
                     .frame(width: rootGeo.size.width, height: rootGeo.size.height)
                     .background(
-                        DesktopAmbientBackdropView(isEnabled: activeTabHasDetailRoute)
+                        DesktopAmbientBackdropView(initialSpec: activeTabAmbientSpec)
+                            .ignoresSafeArea()
                     )
                 } else {
                     // ── Kompakte Ansicht (iPhone & kleines iPad-Fenster / Split View) ──
@@ -489,6 +491,10 @@ public struct MainTabView: View {
                 targetItem = .search
             }
             selectedTab = targetItem
+            PortWindowLayoutState.shared.syncAmbient(spec: activeTabAmbientSpec, animated: true)
+        }
+        .onChange(of: activeTabAmbientKey) { _ in
+            PortWindowLayoutState.shared.pendingRouteAmbientSpec = activeTabAmbientSpec
         }
         .preferredColorScheme(.dark)
         .tint(.white)
@@ -532,14 +538,29 @@ public struct MainTabView: View {
         return isPad ? (max(safeBottom, 16) + 66) : miniPlayerBottomPadding
     }
 
-    private var activeTabHasDetailRoute: Bool {
+    private var activeTopRoute: AppRoute? {
         switch activeLiquidTab {
-        case .home: return !homePath.isEmpty
-        case .library: return !libraryPath.isEmpty
-        case .radio: return !radioPath.isEmpty
-        case .search: return !searchPath.isEmpty
-        case .podcasts: return !podcastsPath.isEmpty
+        case .home: return homePath.last
+        case .library: return libraryPath.last
+        case .radio: return radioPath.last
+        case .search: return searchPath.last
+        case .podcasts: return podcastsPath.last
         }
+    }
+
+    private var activeTabAmbientSpec: PortAmbientSpec? {
+        switch activeTopRoute {
+        case .playlist(let id, _, _):
+            return .playlist(id: id)
+        case .likedSongs:
+            return .likedSongs
+        default:
+            return nil
+        }
+    }
+
+    private var activeTabAmbientKey: String {
+        activeTabAmbientSpec?.id ?? ""
     }
 
     private func popTabToRoot(_ tab: LiquidTabID) {
@@ -670,42 +691,51 @@ public struct MainTabView: View {
 
     // MARK: - Dynamische Tab-Inhalte
     @ViewBuilder
+    private func desktopConfiguredRoot<Content: View>(tab: LiquidTabID, @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .background(
+                PortDesktopNavigationConfigurator(
+                    isEnabled: isDesktopSidebarMode,
+                    isActiveTab: activeLiquidTab == tab
+                )
+            )
+            .navigationDestination(for: AppRoute.self) { route in
+                destinationForRoute(route)
+            }
+    }
+
+    @ViewBuilder
     private func tabContent(for tab: LiquidTabID) -> some View {
         switch tab {
         case .home:
             NavigationStack(path: $homePath) {
-                HomeView(serverURL: serverURL, user: user)
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationForRoute(route)
-                    }
+                desktopConfiguredRoot(tab: .home) {
+                    HomeView(serverURL: serverURL, user: user)
+                }
             }
         case .library:
             NavigationStack(path: $libraryPath) {
-                LibraryView(serverURL: serverURL, user: user)
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationForRoute(route)
-                    }
+                desktopConfiguredRoot(tab: .library) {
+                    LibraryView(serverURL: serverURL, user: user)
+                }
             }
         case .radio:
             NavigationStack(path: $radioPath) {
-                RadioBrowserView(serverURL: serverURL)
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationForRoute(route)
-                    }
+                desktopConfiguredRoot(tab: .radio) {
+                    RadioBrowserView(serverURL: serverURL)
+                }
             }
         case .search:
             NavigationStack(path: $searchPath) {
-                SearchView(serverURL: serverURL, user: session.currentUser ?? user, navigationPath: $searchPath)
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationForRoute(route)
-                    }
+                desktopConfiguredRoot(tab: .search) {
+                    SearchView(serverURL: serverURL, user: session.currentUser ?? user, navigationPath: $searchPath)
+                }
             }
         case .podcasts:
             NavigationStack(path: $podcastsPath) {
-                PodcastsDiscoverView(serverURL: serverURL)
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationForRoute(route)
-                    }
+                desktopConfiguredRoot(tab: .podcasts) {
+                    PodcastsDiscoverView(serverURL: serverURL)
+                }
             }
         }
     }

@@ -159,16 +159,7 @@ public struct PlaylistDetailView: View {
         )
         .preferredColorScheme(.dark)
         .tint(.white)
-        .onAppear {
-            PortWindowLayoutState.shared.setAmbientBackdrop(
-                id: "playlist_\(playlistId)",
-                top: Color(hex: "#1e1e24").opacity(0.85),
-                mid: Color(hex: "#121216").opacity(0.40)
-            )
-        }
-        .onDisappear {
-            PortWindowLayoutState.shared.clearAmbientBackdrop(id: "playlist_\(playlistId)")
-        }
+        .background(PortAmbientTagView(spec: .playlist(id: playlistId)))
         .task {
             await loadPlaylistData()
         }

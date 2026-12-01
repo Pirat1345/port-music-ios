@@ -30,28 +30,217 @@ public extension EnvironmentValues {
     }
 }
 
+/// Beschreibt den oberen Ambient-Farbverlauf einer Detailseite (z. B. Playlist oder Lieblingssongs).
+public struct PortAmbientSpec: Equatable {
+    public let id: String
+    public let topColor: UIColor
+    public let midColor: UIColor
+
+    public init(id: String, topColor: UIColor, midColor: UIColor) {
+        self.id = id
+        self.topColor = topColor
+        self.midColor = midColor
+    }
+
+    public static func playlist(id: String) -> PortAmbientSpec {
+        PortAmbientSpec(
+            id: "playlist_\(id)",
+            topColor: UIColor(Color(hex: "#1e1e24").opacity(0.85)),
+            midColor: UIColor(Color(hex: "#121216").opacity(0.40))
+        )
+    }
+
+    public static let likedSongs = PortAmbientSpec(
+        id: "liked_songs",
+        topColor: UIColor(Color(hex: "#450af5").opacity(0.45)),
+        midColor: UIColor(Color(hex: "#8e8ee5").opacity(0.18))
+    )
+}
+
+/// UIKit-gestützter Ambient-Hintergrund hinter der iPad-Sidebar, der direkt über UIViewPropertyAnimator
+/// frame-genau mit Push-, Pop- und interaktiven Swipe-Back-Gesten mitläuft.
+public final class DesktopAmbientBackdropUIView: UIView {
+    private let gradientContainer = UIView()
+    private let gradientLayer = CAGradientLayer()
+    public private(set) var currentSpec: PortAmbientSpec?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        isUserInteractionEnabled = false
+
+        gradientContainer.alpha = 0
+        gradientContainer.isUserInteractionEnabled = false
+        addSubview(gradientContainer)
+
+        gradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        gradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        gradientLayer.locations = [0.0, 0.5, 1.0]
+        gradientContainer.layer.addSublayer(gradientLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let gradHeight = min(bounds.height, 380 + safeAreaInsets.top)
+        gradientContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: gradHeight)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.frame = gradientContainer.bounds
+        CATransaction.commit()
+    }
+
+    public func prepareGradient(spec: PortAmbientSpec) {
+        guard currentSpec != spec else { return }
+        currentSpec = spec
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.colors = [
+            spec.topColor.cgColor,
+            spec.midColor.cgColor,
+            UIColor.clear.cgColor
+        ]
+        CATransaction.commit()
+    }
+
+    public func setTargetAlpha(_ alpha: CGFloat) {
+        gradientContainer.alpha = max(0, min(1, alpha))
+    }
+
+    public func animateTo(spec: PortAmbientSpec?, duration: TimeInterval = 0.24) {
+        if let spec = spec {
+            prepareGradient(spec: spec)
+        }
+        let target: CGFloat = (spec == nil) ? 0.0 : 1.0
+        guard abs(gradientContainer.alpha - target) > 0.005 else {
+            gradientContainer.alpha = target
+            return
+        }
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+            self.gradientContainer.alpha = target
+        }
+    }
+}
+
+/// Schwach referenzierte Zuordnung zwischen gepushten UIViewControllern und ihrem Ambient-Farbverlauf.
+@MainActor
+public enum PortAmbientRegistry {
+    private final class WeakEntry {
+        weak var vc: UIViewController?
+        let spec: PortAmbientSpec
+
+        init(vc: UIViewController, spec: PortAmbientSpec) {
+            self.vc = vc
+            self.spec = spec
+        }
+    }
+
+    private static var entries: [ObjectIdentifier: WeakEntry] = [:]
+
+    public static func register(spec: PortAmbientSpec, for viewController: UIViewController) {
+        let key = ObjectIdentifier(viewController)
+        entries[key] = WeakEntry(vc: viewController, spec: spec)
+        // Verwaiste Referenzen schlank bereinigen
+        if entries.count > 48 {
+            entries = entries.filter { $0.value.vc != nil }
+        }
+    }
+
+    public static func spec(for viewController: UIViewController?) -> PortAmbientSpec? {
+        guard let vc = viewController else { return nil }
+        let key = ObjectIdentifier(vc)
+        guard let entry = entries[key], entry.vc != nil else {
+            entries.removeValue(forKey: key)
+            return nil
+        }
+        return entry.spec
+    }
+}
+
+/// Bindet eine PortAmbientSpec direkt an den nächsten umschließenden NavigationStack-Kind-ViewController.
+public struct PortAmbientTagView: UIViewRepresentable {
+    public let spec: PortAmbientSpec
+
+    public init(spec: PortAmbientSpec) {
+        self.spec = spec
+    }
+
+    public func makeUIView(context: Context) -> TagUIView {
+        let view = TagUIView()
+        view.spec = spec
+        return view
+    }
+
+    public func updateUIView(_ uiView: TagUIView, context: Context) {
+        uiView.spec = spec
+        uiView.registerIfPossible()
+    }
+
+    public final class TagUIView: UIView {
+        var spec: PortAmbientSpec?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isHidden = true
+            isUserInteractionEnabled = false
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        public override func didMoveToWindow() {
+            super.didMoveToWindow()
+            registerIfPossible()
+        }
+
+        func registerIfPossible() {
+            guard let spec = spec else { return }
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let vc = current as? UIViewController {
+                    var targetVC = vc
+                    while let parent = targetVC.parent {
+                        if parent is UINavigationController {
+                            PortAmbientRegistry.register(spec: spec, for: targetVC)
+                            return
+                        }
+                        targetVC = parent
+                    }
+                }
+                responder = current.next
+            }
+        }
+    }
+}
+
 /// Live-Status des Hauptfensters (aktualisiert Sheets wie Einstellungen beim Verkleinern/Vergrößern sofort mit)
 @MainActor
 public final class PortWindowLayoutState: ObservableObject {
     public static let shared = PortWindowLayoutState()
     @Published public var isDesktopSidebarMode: Bool = false
-    @Published public var ambientSourceId: String = ""
-    @Published public var ambientTopColor: Color = .clear
-    @Published public var ambientMidColor: Color = .clear
+
+    public weak var desktopBackdropView: DesktopAmbientBackdropUIView?
+    public var pendingRouteAmbientSpec: PortAmbientSpec?
+    public var activeNavTransitionCount: Int = 0
 
     private init() {}
 
-    public func setAmbientBackdrop(id: String, top: Color, mid: Color) {
-        ambientSourceId = id
-        ambientTopColor = top
-        ambientMidColor = mid
-    }
-
-    public func clearAmbientBackdrop(id: String) {
-        guard ambientSourceId == id else { return }
-        ambientSourceId = ""
-        ambientTopColor = .clear
-        ambientMidColor = .clear
+    public func syncAmbient(spec: PortAmbientSpec?, animated: Bool) {
+        guard let backdrop = desktopBackdropView else { return }
+        if animated {
+            backdrop.animateTo(spec: spec)
+        } else {
+            if let spec = spec {
+                backdrop.prepareGradient(spec: spec)
+                backdrop.setTargetAlpha(1.0)
+            } else {
+                backdrop.setTargetAlpha(0.0)
+            }
+        }
     }
 }
 

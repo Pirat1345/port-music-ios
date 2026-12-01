@@ -149,16 +149,7 @@ public struct LikedSongsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
         .tint(.white)
-        .onAppear {
-            PortWindowLayoutState.shared.setAmbientBackdrop(
-                id: "liked_songs",
-                top: Color(hex: "#450af5").opacity(0.45),
-                mid: Color(hex: "#8e8ee5").opacity(0.18)
-            )
-        }
-        .onDisappear {
-            PortWindowLayoutState.shared.clearAmbientBackdrop(id: "liked_songs")
-        }
+        .background(PortAmbientTagView(spec: .likedSongs))
         .task {
             await loadFavorites()
         }
