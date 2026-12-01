@@ -1,6 +1,41 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Nahtloser Desktop-Hintergrundverlauf (über Sidebar & Detailbereich hinweg)
+
+public struct DesktopAmbientBackdropView: View {
+    public let isEnabled: Bool
+    @ObservedObject private var windowLayout = PortWindowLayoutState.shared
+
+    public init(isEnabled: Bool) {
+        self.isEnabled = isEnabled
+    }
+
+    public var body: some View {
+        ZStack(alignment: .top) {
+            Color.black
+                .ignoresSafeArea()
+
+            if isEnabled && !windowLayout.ambientSourceId.isEmpty {
+                LinearGradient(
+                    gradient: Gradient(colors: [
+                        windowLayout.ambientTopColor,
+                        windowLayout.ambientMidColor,
+                        Color.clear
+                    ]),
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 380)
+                .ignoresSafeArea(edges: .top)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: windowLayout.ambientSourceId)
+        .animation(.easeInOut(duration: 0.25), value: isEnabled)
+    }
+}
+
 // MARK: - Taktiler Button-Stil (Saubere Press-Animation ohne Touch-Verlust in Liquid-Glass-Containern)
 
 private struct PortTactileButtonStyle: ButtonStyle {

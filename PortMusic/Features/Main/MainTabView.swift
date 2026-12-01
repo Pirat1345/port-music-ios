@@ -210,7 +210,9 @@ public struct MainTabView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(width: rootGeo.size.width, height: rootGeo.size.height)
-                    .background(Color.black.ignoresSafeArea())
+                    .background(
+                        DesktopAmbientBackdropView(isEnabled: activeTabHasDetailRoute)
+                    )
                 } else {
                     // ── Kompakte Ansicht (iPhone & kleines iPad-Fenster / Split View) ──
                     TabView(selection: $activeLiquidTab) {
@@ -528,6 +530,16 @@ public struct MainTabView: View {
             return measuredTabBarTopFromBottom + 8
         }
         return isPad ? (max(safeBottom, 16) + 66) : miniPlayerBottomPadding
+    }
+
+    private var activeTabHasDetailRoute: Bool {
+        switch activeLiquidTab {
+        case .home: return !homePath.isEmpty
+        case .library: return !libraryPath.isEmpty
+        case .radio: return !radioPath.isEmpty
+        case .search: return !searchPath.isEmpty
+        case .podcasts: return !podcastsPath.isEmpty
+        }
     }
 
     private func popTabToRoot(_ tab: LiquidTabID) {

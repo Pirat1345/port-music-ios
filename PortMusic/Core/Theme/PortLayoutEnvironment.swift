@@ -35,8 +35,24 @@ public extension EnvironmentValues {
 public final class PortWindowLayoutState: ObservableObject {
     public static let shared = PortWindowLayoutState()
     @Published public var isDesktopSidebarMode: Bool = false
+    @Published public var ambientSourceId: String = ""
+    @Published public var ambientTopColor: Color = .clear
+    @Published public var ambientMidColor: Color = .clear
 
     private init() {}
+
+    public func setAmbientBackdrop(id: String, top: Color, mid: Color) {
+        ambientSourceId = id
+        ambientTopColor = top
+        ambientMidColor = mid
+    }
+
+    public func clearAmbientBackdrop(id: String) {
+        guard ambientSourceId == id else { return }
+        ambientSourceId = ""
+        ambientTopColor = .clear
+        ambientMidColor = .clear
+    }
 }
 
 /// Hardware-Metriken für Dynamic Island, Notch und iPadOS-Fenstermodus (Stage Manager / Split View)

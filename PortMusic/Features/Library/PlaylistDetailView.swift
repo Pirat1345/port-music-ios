@@ -7,6 +7,9 @@ public struct PlaylistDetailView: View {
     public let initialCover: String?
     public let serverURL: String
 
+    @Environment(\.portIsDesktopSidebarMode) private var isDesktopSidebarMode
+    @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
+
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
@@ -128,6 +131,7 @@ public struct PlaylistDetailView: View {
 
                     // ── ACTION BUTTONS ROW ──
                     actionButtonsRow
+                        .frame(maxWidth: isDesktopSidebarMode ? 480 : .infinity)
                         .padding(.horizontal, 20)
 
                     if isPlaylistDownloading || hasMissingOfflineTracks {
@@ -135,17 +139,11 @@ public struct PlaylistDetailView: View {
                             .padding(.horizontal, 20)
                     }
 
-                    // ── INLINE SEARCH (wenn Tracks vorhanden) ──
-                    if tracks.count > 5 {
-                        searchBarSection
-                            .padding(.horizontal, 20)
-                    }
-
                     // ── TRACKLIST SECTION ──
                     tracklistSection
 
                     // Spacer fuer Minibar
-                    Spacer(minLength: 120)
+                    Spacer(minLength: bottomReserveHeight)
                 }
             }
             .refreshable {
@@ -154,8 +152,23 @@ public struct PlaylistDetailView: View {
         }
         .navigationTitle(displayTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(
+            text: $searchQuery,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "In Playlist suchen"
+        )
         .preferredColorScheme(.dark)
         .tint(.white)
+        .onAppear {
+            PortWindowLayoutState.shared.setAmbientBackdrop(
+                id: "playlist_\(playlistId)",
+                top: Color(hex: "#1e1e24").opacity(0.85),
+                mid: Color(hex: "#121216").opacity(0.40)
+            )
+        }
+        .onDisappear {
+            PortWindowLayoutState.shared.clearAmbientBackdrop(id: "playlist_\(playlistId)")
+        }
         .task {
             await loadPlaylistData()
         }
@@ -463,36 +476,6 @@ public struct PlaylistDetailView: View {
         .padding(.vertical, 9)
         .background(Color.white.opacity(0.06))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    // MARK: - Search Bar Section
-    private var searchBarSection: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14))
-                .foregroundColor(Color.white.opacity(0.40))
-
-            TextField("In Playlist suchen...", text: $searchQuery)
-                .font(.system(size: 13))
-                .foregroundColor(.white)
-                .autocorrectionDisabled()
-
-            if !searchQuery.isEmpty {
-                Button(action: { searchQuery = "" }) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundColor(Color.white.opacity(0.40))
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.white.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.white.opacity(0.10), lineWidth: 1)
-        )
     }
 
     // MARK: - Tracklist Section
