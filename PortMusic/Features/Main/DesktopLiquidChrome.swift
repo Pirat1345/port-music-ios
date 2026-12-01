@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Taktiler Button-Stil (Saubere Press-Animation ohne Touch-Verlust in Liquid-Glass-Containern)
+
+private struct PortTactileButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.90
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .animation(.spring(response: 0.20, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
 // MARK: - iPad Desktop Liquid Glass Sidebar (Web-UI-Struktur im Apple-Liquid-Glass-Stil)
 
 public struct DesktopLiquidSidebarView: View {
@@ -22,6 +35,8 @@ public struct DesktopLiquidSidebarView: View {
     @State private var hasLoadedCollections: Bool = false
     @State private var showCreatePlaylistModal: Bool = false
     @State private var showImportPlaylistModal: Bool = false
+    @GestureState private var isPressingTabsBlock: Bool = false
+    @Namespace private var sidebarTabNamespace
 
     private var activeUser: UserProfile {
         session.currentUser ?? user
@@ -65,19 +80,15 @@ public struct DesktopLiquidSidebarView: View {
             .padding(.horizontal, 16)
             .padding(.top, 16 + topExtraInset)
             .padding(.bottom, 14)
-            .contentShape(Rectangle())
-            .contextMenu {
-                Button(action: onOpenNavbarSettings) {
-                    Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
-                }
-            }
 
-            // Hauptnavigation (Startseite, Bibliothek, Suche, Radio, Podcasts)
+            // Hauptnavigation (mit flüssiger Liquid-Glass-Pille & Long-Press für Reihenfolge)
             VStack(spacing: 4) {
                 ForEach(tabs) { tab in
                     let isSelected = (activeTab == tab)
                     Button {
-                        onSelectTab(tab)
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
+                            onSelectTab(tab)
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: tab.iconName(isSelected: isSelected))
@@ -95,15 +106,39 @@ public struct DesktopLiquidSidebarView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                         .background(
-                            Capsule()
-                                .fill(Color.white.opacity(isSelected ? 0.14 : 0.0))
+                            ZStack {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.15))
+                                        .matchedGeometryEffect(id: "sidebar_active_tab_pill", in: sidebarTabNamespace)
+                                }
+                            }
                         )
                         .contentShape(Capsule())
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(PortTactileButtonStyle(pressedScale: 0.96))
                 }
             }
             .padding(.horizontal, 10)
+            .scaleEffect(isPressingTabsBlock ? 0.96 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isPressingTabsBlock)
+            .animation(.spring(response: 0.32, dampingFraction: 0.80), value: activeTab)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45)
+                    .updating($isPressingTabsBlock) { current, state, _ in
+                        state = current
+                    }
+                    .onEnded { _ in
+                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                        generator.impactOccurred()
+                        onOpenNavbarSettings()
+                    }
+            )
+            .contextMenu {
+                Button(action: onOpenNavbarSettings) {
+                    Label("Reihenfolge ändern", systemImage: "arrow.up.arrow.down")
+                }
+            }
 
             Rectangle()
                 .fill(Color.white.opacity(0.08))
@@ -141,11 +176,12 @@ public struct DesktopLiquidSidebarView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(Color.white.opacity(0.65))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .background(Color.white.opacity(0.08))
                         .clipShape(Circle())
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PortTactileButtonStyle(pressedScale: 0.92))
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
@@ -188,7 +224,7 @@ public struct DesktopLiquidSidebarView: View {
                         .padding(.vertical, 6)
                         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
 
                     // Angepinnte Ordner
                     ForEach(pinnedFolderItems) { folder in
@@ -223,7 +259,7 @@ public struct DesktopLiquidSidebarView: View {
                             .padding(.vertical, 6)
                             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
                     }
 
                     // Angepinnte / aktuelle Playlists
@@ -259,7 +295,7 @@ public struct DesktopLiquidSidebarView: View {
                             .padding(.vertical, 6)
                             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
                     }
                 }
                 .padding(.horizontal, 8)
@@ -271,43 +307,46 @@ public struct DesktopLiquidSidebarView: View {
                 .frame(height: 0.6)
                 .padding(.horizontal, 14)
 
-            // Profil-Zeile unten in der Sidebar
-            Button(action: onOpenProfile) {
+            // Profil-Zeile unten in der Sidebar (öffnet direkt Apple Settings beim Antippen, ohne separates Zahnrad)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onOpenProfile()
+            } label: {
                 HStack(spacing: 10) {
                     PortUserAvatarView(
                         rawAvatar: activeUser.avatar,
                         username: activeUser.username,
                         serverURL: serverURL,
-                        size: 30
+                        size: 32
                     )
                     .clipShape(Circle())
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(activeUser.username)
+                        Text(activeUser.displayName?.isEmpty == false ? (activeUser.displayName ?? activeUser.username) : activeUser.username)
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundColor(.white)
                             .lineLimit(1)
-                        Text("Profil & Einstellungen")
+                        Text("@\(activeUser.username)")
                             .font(.system(size: 11))
                             .foregroundColor(Color.white.opacity(0.50))
                             .lineLimit(1)
                     }
 
                     Spacer()
-
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundColor(Color.white.opacity(0.55))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
         }
         .frame(width: 244)
         .frame(maxHeight: .infinity)
-        .portLiquidGlassRoundedRect(cornerRadius: 26, interactive: false)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Color.clear)
+                .portLiquidGlassRoundedRect(cornerRadius: 26, interactive: false)
+        )
         .padding(.leading, 12)
         .padding(.vertical, 12)
         .task {
@@ -375,43 +414,32 @@ public struct DesktopLiquidPlayerBar: View {
             let isLive = track.isLive
             let isFav = favoritesManager.isFavorite(trackId: track.id)
 
-            HStack(spacing: 16) {
-                // LINKS: Cover + Titel + Interpret + Favorit
-                HStack(spacing: 11) {
+            HStack(spacing: 14) {
+                // LINKS: Cover + Titel (öffnet Big Picture) + Interpret + Favorit
+                HStack(spacing: 10) {
                     Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         onOpenFullscreen(.none)
                     } label: {
-                        desktopArtwork(track: track)
-                    }
-                    .buttonStyle(PlainButtonStyle())
+                        HStack(spacing: 10) {
+                            desktopArtwork(track: track)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Button {
-                            onOpenFullscreen(.none)
-                        } label: {
-                            Text(track.title)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(PlainButtonStyle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
 
-                        Button {
-                            guard !isLive,
-                                  !track.artist.isEmpty,
-                                  track.artist.lowercased() != "unbekannter interpret" else {
-                                onOpenFullscreen(.none)
-                                return
+                                Text(track.artist)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Color.white.opacity(0.65))
+                                    .lineLimit(1)
                             }
-                            onNavigateArtist(track.artist)
-                        } label: {
-                            Text(track.artist)
-                                .font(.system(size: 12))
-                                .foregroundColor(Color.white.opacity(0.65))
-                                .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(PortTactileButtonStyle(pressedScale: 0.96))
 
                     if !isLive {
                         Button {
@@ -429,31 +457,33 @@ public struct DesktopLiquidPlayerBar: View {
                             }
                         } label: {
                             Image(systemName: isFav ? "heart.fill" : "heart")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(isFav ? Color(hex: "#fc3c44") : Color.white.opacity(0.65))
-                                .frame(width: 28, height: 28)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundColor(isFav ? Color(hex: "#fc3c44") : Color.white.opacity(0.72))
+                                .frame(width: 34, height: 34)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle(pressedScale: 0.85))
                     }
                 }
-                .frame(minWidth: 160, maxWidth: 260, alignment: .leading)
+                .frame(minWidth: 170, maxWidth: 265, alignment: .leading)
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
 
                 // MITTE: Transport + Isolierter Scrubber
                 VStack(spacing: 4) {
-                    HStack(spacing: 18) {
+                    HStack(spacing: 10) {
                         Button {
                             guard !isLive else { return }
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             player.toggleShuffle()
                         } label: {
                             Image(systemName: "shuffle")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(!isLive && player.isShuffle ? .white : Color.white.opacity(isLive ? 0.25 : 0.55))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(!isLive && player.isShuffle ? .white : Color.white.opacity(isLive ? 0.25 : 0.58))
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle())
                         .disabled(isLive)
 
                         Button {
@@ -461,10 +491,12 @@ public struct DesktopLiquidPlayerBar: View {
                             player.previous(serverURL: serverURL)
                         } label: {
                             Image(systemName: "backward.fill")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(.white)
+                                .frame(width: 34, height: 32)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle())
 
                         Button {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -485,18 +517,22 @@ public struct DesktopLiquidPlayerBar: View {
                                         .offset(x: player.isPlaying ? 0 : 1)
                                 }
                             }
+                            .frame(width: 36, height: 34)
+                            .contentShape(Circle())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle(pressedScale: 0.90))
 
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             player.next(serverURL: serverURL)
                         } label: {
                             Image(systemName: "forward.fill")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(.white)
+                                .frame(width: 34, height: 32)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle())
 
                         Button {
                             guard !isLive else { return }
@@ -504,10 +540,12 @@ public struct DesktopLiquidPlayerBar: View {
                             player.toggleRepeat()
                         } label: {
                             Image(systemName: !isLive && player.isRepeat ? "repeat.1" : "repeat")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(!isLive && player.isRepeat ? .white : Color.white.opacity(isLive ? 0.25 : 0.55))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(!isLive && player.isRepeat ? .white : Color.white.opacity(isLive ? 0.25 : 0.58))
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(PortTactileButtonStyle())
                         .disabled(isLive)
                     }
 
@@ -515,31 +553,35 @@ public struct DesktopLiquidPlayerBar: View {
                 }
                 .frame(maxWidth: 420)
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
 
-                // RECHTS: Lyrics, Queue, Lautstärke, Vollbild
-                HStack(spacing: 10) {
+                // RECHTS: Lyrics, Queue, Lautstärke, Big Picture Vollbild
+                HStack(spacing: 6) {
                     Button {
                         guard !isLive else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onOpenFullscreen(.lyrics)
                     } label: {
                         Image(systemName: "quote.bubble")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(isLive ? 0.25 : 0.72))
-                            .frame(width: 28, height: 28)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(isLive ? 0.25 : 0.78))
+                            .frame(width: 32, height: 34)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(PortTactileButtonStyle())
                     .disabled(isLive)
 
                     Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onOpenFullscreen(.queue)
                     } label: {
                         Image(systemName: "list.bullet")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(0.72))
-                            .frame(width: 28, height: 28)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.78))
+                            .frame(width: 32, height: 34)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(PortTactileButtonStyle())
 
                     HStack(spacing: 6) {
                         Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -557,7 +599,7 @@ public struct DesktopLiquidPlayerBar: View {
                                     .fill(Color.white.opacity(0.88))
                                     .frame(width: w * pct, height: 4)
                             }
-                            .frame(height: 18)
+                            .frame(height: 22)
                             .contentShape(Rectangle())
                             .gesture(
                                 DragGesture(minimumDistance: 0)
@@ -569,25 +611,33 @@ public struct DesktopLiquidPlayerBar: View {
                                     }
                             )
                         }
-                        .frame(width: 72, height: 18)
+                        .frame(width: 68, height: 22)
                     }
 
                     Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         onOpenFullscreen(.none)
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(0.75))
-                            .frame(width: 28, height: 28)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.82))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .buttonStyle(PortTactileButtonStyle())
                 }
-                .frame(minWidth: 170, maxWidth: 240, alignment: .trailing)
+                .frame(minWidth: 185, maxWidth: 255, alignment: .trailing)
             }
             .padding(.horizontal, 18)
             .frame(height: 68)
             .frame(maxWidth: 960)
-            .portLiquidGlassCapsule(interactive: true)
+            // Wichtig: Liquid Glass als reinen Hintergrund ohne interactive()-Wrapper auf Container-Ebene,
+            // damit alle inneren Buttons/Gesten unter iOS 26 verzögerungsfrei auslösen!
+            .background(
+                Capsule()
+                    .fill(Color.clear)
+                    .portLiquidGlassCapsule(interactive: false)
+            )
             .onAppear {
                 volumeManager.syncVolume()
                 volume = volumeManager.volume
@@ -672,7 +722,7 @@ private struct DesktopLiquidScrubberView: View {
                             .fill(Color.white.opacity(0.90))
                             .frame(width: w * CGFloat(pct), height: isScrubbing ? 6 : 4)
                     }
-                    .frame(height: 14)
+                    .frame(height: 16)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
@@ -688,14 +738,14 @@ private struct DesktopLiquidScrubberView: View {
                             }
                     )
                 }
-                .frame(height: 14)
+                .frame(height: 16)
 
                 Text("-" + formatTime(max(0, player.duration - active)))
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundColor(Color.white.opacity(0.55))
                     .frame(minWidth: 40, alignment: .leading)
             }
-            .frame(height: 14)
+            .frame(height: 16)
         }
     }
 }

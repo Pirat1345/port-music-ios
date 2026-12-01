@@ -6,6 +6,7 @@ public struct SettingsMainView: View {
     public let onLogout: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var profileManager = ServerProfileManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
@@ -373,7 +374,8 @@ public struct SettingsMainView: View {
                 NavbarSettingsSheet(
                     iconsOnly: $iconsOnly,
                     scrollMinimize: $scrollMinimize,
-                    customTabsRaw: $customTabsRaw
+                    customTabsRaw: $customTabsRaw,
+                    orderOnly: UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
                 )
             }
             .alert("Abmelden?", isPresented: $showLogoutAlert) {

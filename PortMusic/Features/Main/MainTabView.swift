@@ -114,6 +114,7 @@ public struct MainTabView: View {
     @State private var fullscreenInitialSidePanel: FullscreenPlayerView.SidePanelMode = .none
     @State private var measuredTabBarTopFromBottom: CGFloat = 0
     @State private var showUserProfileSheet: Bool = false
+    @State private var isOrderOnlyNavbarSheet: Bool = false
     @State private var isKeyboardVisible: Bool = false
     @State private var homePath: [AppRoute] = []
     @State private var libraryPath: [AppRoute] = []
@@ -167,6 +168,7 @@ public struct MainTabView: View {
                                 showUserProfileSheet = true
                             },
                             onOpenNavbarSettings: {
+                                isOrderOnlyNavbarSheet = true
                                 showNavbarSettings = true
                             }
                         )
@@ -202,6 +204,7 @@ public struct MainTabView: View {
                                 .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
                                 .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
                                 .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
+                                .zIndex(50)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -234,6 +237,7 @@ public struct MainTabView: View {
                                 measuredTabBarTopFromBottom = distFromBottom
                             },
                             onLongPress: {
+                                isOrderOnlyNavbarSheet = isPad
                                 showNavbarSettings = true
                             }
                         )
@@ -440,13 +444,14 @@ public struct MainTabView: View {
             .environment(\.portBottomBarReserveHeight, reserveBottomHeight)
         }
         .sheet(isPresented: $showUserProfileSheet) {
-            UserPageView(user: session.currentUser ?? user, serverURL: serverURL)
+            SettingsMainView(user: session.currentUser ?? user, serverURL: serverURL, onLogout: onLogout)
         }
         .sheet(isPresented: $showNavbarSettings) {
             NavbarSettingsSheet(
                 iconsOnly: $iconsOnly,
                 scrollMinimize: $scrollMinimizeEnabled,
-                customTabsRaw: $customTabsRaw
+                customTabsRaw: $customTabsRaw,
+                orderOnly: isOrderOnlyNavbarSheet
             )
         }
         .onChange(of: customTabsRaw) { _ in
@@ -881,6 +886,7 @@ struct NavbarSettingsSheet: View {
     @Binding var iconsOnly: Bool
     @Binding var scrollMinimize: Bool
     @Binding var customTabsRaw: String
+    var orderOnly: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     // Lokaler Zustand: Änderungen werden erst beim Schließen des Menüs ("Fertig") übernommen
@@ -949,17 +955,19 @@ struct NavbarSettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section(header: Text("Anzeigevariante").foregroundColor(.white.opacity(0.60))) {
-                    Toggle("Nur Icons anzeigen (ohne Text)", isOn: $localIconsOnly)
-                        .tint(Color(hex: "#30d158"))
-                }
+                if !orderOnly {
+                    Section(header: Text("Anzeigevariante").foregroundColor(.white.opacity(0.60))) {
+                        Toggle("Nur Icons anzeigen (ohne Text)", isOn: $localIconsOnly)
+                            .tint(Color(hex: "#30d158"))
+                    }
 
-                Section(header: Text("Scroll-Verhalten").foregroundColor(.white.opacity(0.60))) {
-                    Toggle("Beim Scrollen minimieren", isOn: $localScrollMinimize)
-                        .tint(Color(hex: "#30d158"))
-                    Text("Schrumpft die Leiste beim Scrollen nach unten wie in Octave in zwei Kreise und dockt die Minibar direkt dazwischen ein.")
-                        .font(.system(size: 12))
-                        .foregroundColor(Color.white.opacity(0.50))
+                    Section(header: Text("Scroll-Verhalten").foregroundColor(.white.opacity(0.60))) {
+                        Toggle("Beim Scrollen minimieren", isOn: $localScrollMinimize)
+                            .tint(Color(hex: "#30d158"))
+                        Text("Schrumpft die Leiste beim Scrollen nach unten wie in Octave in zwei Kreise und dockt die Minibar direkt dazwischen ein.")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color.white.opacity(0.50))
+                    }
                 }
 
                 Section(
@@ -968,17 +976,19 @@ struct NavbarSettingsSheet: View {
                             Text("Angezeigte Tabs")
                                 .foregroundColor(.white.opacity(0.60))
                             Spacer()
-                            Button(action: {
-                                let generator = UIImpactFeedbackGenerator(style: .light)
-                                generator.impactOccurred()
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                    editMode = (editMode == .active ? .inactive : .active)
+                            if !orderOnly {
+                                Button(action: {
+                                    let generator = UIImpactFeedbackGenerator(style: .light)
+                                    generator.impactOccurred()
+                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                                        editMode = (editMode == .active ? .inactive : .active)
+                                    }
+                                }) {
+                                    Text(editMode == .active ? "Fertig" : "Bearbeiten")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .textCase(nil)
                                 }
-                            }) {
-                                Text(editMode == .active ? "Fertig" : "Bearbeiten")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .textCase(nil)
                             }
                         },
                     footer:
@@ -1078,7 +1088,7 @@ struct NavbarSettingsSheet: View {
                 }
             }
             .environment(\.editMode, $editMode)
-            .navigationTitle("Navigationsleiste")
+            .navigationTitle(orderOnly ? "Reihenfolge ändern" : "Navigationsleiste")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1092,6 +1102,9 @@ struct NavbarSettingsSheet: View {
             .onAppear {
                 localIconsOnly = iconsOnly
                 localScrollMinimize = scrollMinimize
+                if orderOnly {
+                    editMode = .active
+                }
                 let rawIds = customTabsRaw.split(separator: ",").map(String.init)
                 let parsed = rawIds.compactMap { id -> LiquidTabID? in
                     if id == "new" { return .podcasts }

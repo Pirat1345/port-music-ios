@@ -213,9 +213,6 @@ public struct FullscreenPlayerView: View {
                 },
                 content: playerContent
             )
-            .sheet(isPresented: $showQueueSheet) {
-                QueueSheetView(serverURL: serverURL, onClose: { showQueueSheet = false })
-            }
             .task(id: player.currentTrack?.id) {
                 try? await Task.sleep(nanoseconds: 160_000_000)
                 if !Task.isCancelled {
@@ -224,6 +221,9 @@ public struct FullscreenPlayerView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showQueueSheet) {
+            QueueSheetView(serverURL: serverURL, onClose: { showQueueSheet = false })
+        }
         .onAppear {
             volumeManager.syncVolume()
             self.volume = volumeManager.volume
@@ -239,22 +239,46 @@ public struct FullscreenPlayerView: View {
         }
     }
 
-    // MARK: - Obere Kopfleiste (Drag-Griff zentriert zum Herunterziehen)
+    // MARK: - Obere Kopfleiste (Drag-Griff zentriert zum Herunterziehen + optionaler Close-Button auf iPad)
     private func topBarSection(safeTop: CGFloat, fullHeight: CGFloat, isLandscape: Bool = false) -> some View {
         let topDistance = safeTop + (isLandscape ? 6 : 8)
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
         return VStack(spacing: 0) {
             Color.clear
                 .frame(height: topDistance)
 
-            // Zentrierter Drag-Griff (Pill Handle) - Antippen schließt, Ziehen folgt flüssig der Hand
-            pullDownHandle
-                .padding(.top, isLandscape ? 2 : 4)
-                .padding(.bottom, isLandscape ? 6 : 14)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    dismissTrigger += 1
+            ZStack {
+                // Zentrierter Drag-Griff (Pill Handle) - Antippen schließt, Ziehen folgt flüssig der Hand
+                pullDownHandle
+                    .padding(.vertical, isLandscape ? 4 : 8)
+                    .padding(.horizontal, 24)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        dismissTrigger += 1
+                    }
+
+                if isPad {
+                    HStack {
+                        Spacer()
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            dismissTrigger += 1
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white.opacity(0.85))
+                                .frame(width: 34, height: 34)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                    .padding(.horizontal, 28)
                 }
+            }
+            .padding(.bottom, isLandscape ? 4 : 8)
         }
         .frame(maxWidth: .infinity)
     }
@@ -981,6 +1005,8 @@ public struct FullscreenPlayerView: View {
                     .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
 
@@ -1003,6 +1029,7 @@ public struct FullscreenPlayerView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .frame(height: 48)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
@@ -1017,6 +1044,8 @@ public struct FullscreenPlayerView: View {
                     .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
         }
@@ -1048,6 +1077,7 @@ public struct FullscreenPlayerView: View {
                             .fill(Color.white.opacity(isLyricsActive ? 0.22 : 0.0))
                     )
                     .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
             .disabled(isLive)
@@ -1072,6 +1102,7 @@ public struct FullscreenPlayerView: View {
                             .fill(Color.white.opacity(isQueueActive ? 0.22 : 0.0))
                     )
                     .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
         }
