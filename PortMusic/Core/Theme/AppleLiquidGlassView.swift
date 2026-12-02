@@ -102,15 +102,18 @@ public struct AppleLiquidGlassView: UIViewRepresentable {
 
 public struct PortBottomGlassContainer<Content: View>: View {
     public let spacing: CGFloat
+    public let glassMergeSpacing: CGFloat
     public let useLiquidGlass: Bool
     @ViewBuilder public let content: () -> Content
 
     public init(
-        spacing: CGFloat = 12,
+        spacing: CGFloat = 10,
+        glassMergeSpacing: CGFloat? = nil,
         useLiquidGlass: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.spacing = spacing
+        self.glassMergeSpacing = glassMergeSpacing ?? max(4, spacing - 4)
         self.useLiquidGlass = useLiquidGlass
         self.content = content
     }
@@ -118,7 +121,7 @@ public struct PortBottomGlassContainer<Content: View>: View {
     public var body: some View {
         #if compiler(>=6.2)
         if useLiquidGlass, #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
+            GlassEffectContainer(spacing: glassMergeSpacing) {
                 HStack(spacing: spacing) {
                     content()
                 }

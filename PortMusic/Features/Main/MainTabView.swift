@@ -75,6 +75,15 @@ private final class ScrollDragTracker {
     var anchorY: CGFloat = 0
 }
 
+struct MeasuredTabBarMetrics: Equatable {
+    var topFromBottom: CGFloat = 0
+    var bottomFromBottom: CGFloat = 0
+    var platterHeight: CGFloat = 0
+    var horizontalInset: CGFloat = 0
+
+    static let zero = MeasuredTabBarMetrics()
+}
+
 public struct MainTabView: View {
     public let user: UserProfile
     public let serverURL: String
@@ -112,7 +121,7 @@ public struct MainTabView: View {
 
     @State private var showFullscreenPlayer: Bool = false
     @State private var fullscreenInitialSidePanel: FullscreenPlayerView.SidePanelMode = .none
-    @State private var measuredTabBarTopFromBottom: CGFloat = 0
+    @State private var measuredTabBarMetrics: MeasuredTabBarMetrics = .zero
     @State private var showUserProfileSheet: Bool = false
     @State private var isOrderOnlyNavbarSheet: Bool = false
     @State private var isKeyboardVisible: Bool = false
@@ -146,8 +155,11 @@ public struct MainTabView: View {
                 currentTopSafeArea: rootGeo.safeAreaInsets.top
             )
             let landscapeSideInsets = PortHardwareMetrics.phoneLandscapeHorizontalInsets(containerSize: rootGeo.size)
-            let compactCircleSide: CGFloat = isPhoneLandscape ? 52 : 62
-            let reserveBottomHeight: CGFloat = isDesktopSidebarMode ? 112 : (!expectsBottomTabBar ? 96 : (isPhoneLandscape ? 115 : 160))
+            let safeBottom = rootGeo.safeAreaInsets.bottom
+            let compactCircleSide: CGFloat = (expectsBottomTabBar && !isPhoneLandscape && measuredTabBarMetrics.platterHeight > 44)
+                ? min(60, max(52, measuredTabBarMetrics.platterHeight))
+                : (isPhoneLandscape ? 50 : 58)
+            let reserveBottomHeight: CGFloat = isDesktopSidebarMode ? 112 : (!expectsBottomTabBar ? 96 : (isPhoneLandscape ? 105 : 138))
 
             ZStack(alignment: .bottom) {
                 if isDesktopSidebarMode {
@@ -243,8 +255,8 @@ public struct MainTabView: View {
                         TabBarLongPressModifier(
                             tabsKey: "\(customTabsRaw)_\(iconsOnly)",
                             isSheetPresented: showNavbarSettings,
-                            onTabBarInsetMeasured: { distFromBottom in
-                                measuredTabBarTopFromBottom = distFromBottom
+                            onTabBarMetricsMeasured: { metrics in
+                                measuredTabBarMetrics = metrics
                             },
                             onLongPress: {
                                 isOrderOnlyNavbarSheet = isPad
@@ -285,7 +297,26 @@ public struct MainTabView: View {
 
                     // ── Dynamische Steuerelement-Leiste (Organischer, fließender Übergang zwischen Vollmodus & Minimiertem Modus) ──
                     if effectiveIsMinimized || player.currentTrack != nil {
-                        PortBottomGlassContainer(spacing: isPhoneLandscape ? 10 : 12) {
+                        let targetMinimizedBottomFromScreen: CGFloat = isPhoneLandscape
+                            ? 12
+                            : (measuredTabBarMetrics.bottomFromBottom > 8
+                                ? measuredTabBarMetrics.bottomFromBottom
+                                : (safeBottom > 0 ? max(12, safeBottom - 12) : 12))
+                        let targetExpandedBottomFromScreen = resolvedCompactMiniPlayerBottomFromScreen(
+                            safeBottom: safeBottom,
+                            isPad: isPad,
+                            expectsBottomTabBar: expectsBottomTabBar
+                        )
+                        let targetBottomFromScreen = effectiveIsMinimized
+                            ? targetMinimizedBottomFromScreen
+                            : targetExpandedBottomFromScreen
+                        let bottomPaddingAboveSafeArea = max(0, targetBottomFromScreen - safeBottom)
+                        let bottomSafeAreaOverlapY = max(0, safeBottom - targetBottomFromScreen)
+                        let baseHorizontalInset: CGFloat = (effectiveIsMinimized && !isPhoneLandscape)
+                            ? max(18, measuredTabBarMetrics.horizontalInset > 12 ? measuredTabBarMetrics.horizontalInset : 22)
+                            : 16
+
+                        PortBottomGlassContainer(spacing: isPhoneLandscape ? 8 : 10, glassMergeSpacing: 5) {
                             // 1. Linker Kreis: Aktiver Tab
                             if effectiveIsMinimized {
                                 let isSearch = (activeLiquidTab == .search)
@@ -343,6 +374,7 @@ public struct MainTabView: View {
                                     serverURL: serverURL,
                                     isInline: effectiveIsMinimized,
                                     compactHeight: isPhoneLandscape,
+                                    inlineHeightOverride: compactCircleSide,
                                     onOpenFullscreen: {
                                         fullscreenInitialSidePanel = .none
                                         withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
@@ -414,9 +446,10 @@ public struct MainTabView: View {
                             }
                         }
                         .frame(maxWidth: isPhoneLandscape ? 500 : (isPad ? 620 : .infinity))
-                        .padding(.leading, max(16, landscapeSideInsets.leading))
-                        .padding(.trailing, max(16, landscapeSideInsets.trailing))
-                        .padding(.bottom, effectiveIsMinimized ? minimizedBarBottomPadding : resolvedCompactMiniPlayerBottomPadding(containerSize: rootGeo.size, safeBottom: rootGeo.safeAreaInsets.bottom, isPad: isPad, expectsBottomTabBar: expectsBottomTabBar))
+                        .padding(.leading, max(baseHorizontalInset, landscapeSideInsets.leading))
+                        .padding(.trailing, max(baseHorizontalInset, landscapeSideInsets.trailing))
+                        .padding(.bottom, bottomPaddingAboveSafeArea)
+                        .offset(y: bottomSafeAreaOverlapY)
                         .scaleEffect(showFullscreenPlayer ? 0.94 : 1.0, anchor: .bottom)
                         .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
                         .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
@@ -540,9 +573,8 @@ public struct MainTabView: View {
         .fullScreenCover(isPresented: .constant(false)) { EmptyView() }
     }
 
-    // MARK: - Dynamischer vertikaler Abstand für den schwebenden MiniPlayer bündig über der nativen Tab-Leiste
-    private func resolvedCompactMiniPlayerBottomPadding(
-        containerSize: CGSize,
+    // MARK: - Dynamischer vertikaler Abstand ab Bildschirmunterkante für den schwebenden MiniPlayer
+    private func resolvedCompactMiniPlayerBottomFromScreen(
         safeBottom: CGFloat,
         isPad: Bool,
         expectsBottomTabBar: Bool
@@ -552,10 +584,14 @@ public struct MainTabView: View {
         guard expectsBottomTabBar else {
             return max(safeBottom, 14)
         }
-        if measuredTabBarTopFromBottom > 10 {
-            return measuredTabBarTopFromBottom + 8
+        if measuredTabBarMetrics.topFromBottom > 10 {
+            return measuredTabBarMetrics.topFromBottom + 7
         }
-        return isPad ? (max(safeBottom, 16) + 66) : miniPlayerBottomPadding
+        if isPad {
+            return max(safeBottom, 16) + 64
+        }
+        // Fallback vor erster TabBar-Messung: bündig ~7pt über nativer Tab-Pill (~83pt ab unten auf Face-ID-iPhone)
+        return (safeBottom > 0 ? safeBottom + 56 : 64)
     }
 
     private func popTabToRoot(_ tab: LiquidTabID) {
@@ -581,25 +617,6 @@ public struct MainTabView: View {
         case .podcasts:
             if podcastsPath.last != route { podcastsPath.append(route) }
         }
-    }
-
-    private var miniPlayerBottomPadding: CGFloat {
-        let safeAreaBottom = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-            .first(where: { $0.isKeyWindow })?.safeAreaInsets.bottom ?? 34
-        // Die native iOS 18 Solarium TabBar sitzt bei ca. 49pt Hoehe
-        let baseTabBarHeight: CGFloat = 49
-        let floatingGap: CGFloat = 6
-        return baseTabBarHeight + (safeAreaBottom > 0 ? safeAreaBottom - 8 : 8) + floatingGap
-    }
-
-    private var minimizedBarBottomPadding: CGFloat {
-        let safeAreaBottom = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-            .first(where: { $0.isKeyWindow })?.safeAreaInsets.bottom ?? 34
-        return safeAreaBottom > 0 ? safeAreaBottom - 8 : 12
     }
 
 
@@ -740,29 +757,29 @@ public struct MainTabView: View {
 struct TabBarLongPressModifier: UIViewRepresentable {
     let tabsKey: String
     let isSheetPresented: Bool
-    let onTabBarInsetMeasured: (CGFloat) -> Void
+    let onTabBarMetricsMeasured: (MeasuredTabBarMetrics) -> Void
     let onLongPress: () -> Void
 
     func makeUIView(context: Context) -> TabBarAttacherView {
         let view = TabBarAttacherView()
         view.onLongPress = onLongPress
-        view.onTabBarInsetMeasured = onTabBarInsetMeasured
+        view.onTabBarMetricsMeasured = onTabBarMetricsMeasured
         return view
     }
 
     func updateUIView(_ uiView: TabBarAttacherView, context: Context) {
         uiView.onLongPress = onLongPress
-        uiView.onTabBarInsetMeasured = onTabBarInsetMeasured
+        uiView.onTabBarMetricsMeasured = onTabBarMetricsMeasured
         uiView.ensureAttached()
     }
 }
 
 final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
     var onLongPress: (() -> Void)?
-    var onTabBarInsetMeasured: ((CGFloat) -> Void)?
+    var onTabBarMetricsMeasured: ((MeasuredTabBarMetrics) -> Void)?
     private weak var attachedTabBar: UITabBar?
     private weak var activeRecognizer: TabBarCustomLongPressRecognizer?
-    private var lastReportedTabBarInset: CGFloat = -1
+    private var lastReportedMetrics: MeasuredTabBarMetrics = .zero
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -784,14 +801,70 @@ final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
               win.bounds.height > 0 else { return }
 
         let rectInWin = tabBar.convert(tabBar.bounds, to: win)
-        let isBottomBar = !tabBar.isHidden && tabBar.alpha > 0.05 && tabBar.bounds.height > 0 && rectInWin.minY > (win.bounds.height * 0.52)
-        let distFromBottom = isBottomBar ? max(0, win.bounds.height - rectInWin.minY) : 0
+        let isTopFloatingPill = rectInWin.minY <= (win.bounds.height * 0.52)
 
-        guard abs(distFromBottom - lastReportedTabBarInset) > 0.5 else { return }
-        lastReportedTabBarInset = distFromBottom
-        DispatchQueue.main.async { [weak self] in
-            self?.onTabBarInsetMeasured?(distFromBottom)
+        // Wenn die TabBar im Minimized-Modus ausgeblendet ist, letzte gültige Boden-Messung behalten (kein Sprung).
+        // Nur zurücksetzen, wenn iPadOS die TabBar in die obere Leiste verschoben hat.
+        if tabBar.isHidden || tabBar.alpha <= 0.05 {
+            if isTopFloatingPill && lastReportedMetrics != .zero {
+                lastReportedMetrics = .zero
+                DispatchQueue.main.async { [weak self] in
+                    self?.onTabBarMetricsMeasured?(.zero)
+                }
+            }
+            return
         }
+
+        let metrics: MeasuredTabBarMetrics
+        if isTopFloatingPill || tabBar.bounds.height <= 0 {
+            metrics = .zero
+        } else if let platter = findVisibleTabBarPlatter(in: tabBar, relativeTo: tabBar, depth: 0, maxDepth: 4) {
+            let platterInWin = platter.convert(platter.bounds, to: win)
+            metrics = MeasuredTabBarMetrics(
+                topFromBottom: max(0, win.bounds.height - platterInWin.minY),
+                bottomFromBottom: max(10, win.bounds.height - platterInWin.maxY),
+                platterHeight: platterInWin.height,
+                horizontalInset: max(16, (win.bounds.width - platterInWin.width) / 2)
+            )
+        } else {
+            let topFromBottom = max(0, win.bounds.height - rectInWin.minY)
+            let estPlatterHeight: CGFloat = min(58, max(50, tabBar.bounds.height - max(0, win.safeAreaInsets.bottom - 12)))
+            let estBottomFromBottom = max(12, topFromBottom - estPlatterHeight)
+            metrics = MeasuredTabBarMetrics(
+                topFromBottom: topFromBottom,
+                bottomFromBottom: estBottomFromBottom,
+                platterHeight: estPlatterHeight,
+                horizontalInset: 22
+            )
+        }
+
+        let changed = abs(metrics.topFromBottom - lastReportedMetrics.topFromBottom) > 0.5
+            || abs(metrics.bottomFromBottom - lastReportedMetrics.bottomFromBottom) > 0.5
+            || abs(metrics.platterHeight - lastReportedMetrics.platterHeight) > 0.5
+            || abs(metrics.horizontalInset - lastReportedMetrics.horizontalInset) > 0.5
+        guard changed else { return }
+
+        lastReportedMetrics = metrics
+        DispatchQueue.main.async { [weak self] in
+            self?.onTabBarMetricsMeasured?(metrics)
+        }
+    }
+
+    private func findVisibleTabBarPlatter(in view: UIView, relativeTo tabBar: UITabBar, depth: Int, maxDepth: Int) -> UIView? {
+        guard depth <= maxDepth else { return nil }
+        for sub in view.subviews where !sub.isHidden && sub.alpha > 0.05 {
+            let f = sub.convert(sub.bounds, to: tabBar)
+            if f.height >= 44 && f.height <= 68
+                && f.width > tabBar.bounds.width * 0.45
+                && f.width < tabBar.bounds.width - 12
+                && f.minY >= -2 && f.maxY <= tabBar.bounds.height + 4 {
+                return sub
+            }
+            if let nested = findVisibleTabBarPlatter(in: sub, relativeTo: tabBar, depth: depth + 1, maxDepth: maxDepth) {
+                return nested
+            }
+        }
+        return nil
     }
 
     func ensureAttached() {

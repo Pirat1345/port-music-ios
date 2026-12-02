@@ -8,6 +8,7 @@ public struct PlayerBarView: View {
     public let isInline: Bool
     public let compactHeight: Bool
     public let useLiquidGlass: Bool
+    public let inlineHeightOverride: CGFloat?
     public let onOpenFullscreen: () -> Void
     public let onLongPress: (() -> Void)?
 
@@ -26,6 +27,7 @@ public struct PlayerBarView: View {
         isInline: Bool = false,
         compactHeight: Bool = false,
         useLiquidGlass: Bool = true,
+        inlineHeightOverride: CGFloat? = nil,
         onOpenFullscreen: @escaping () -> Void,
         onLongPress: (() -> Void)? = nil
     ) {
@@ -33,12 +35,20 @@ public struct PlayerBarView: View {
         self.isInline = isInline
         self.compactHeight = compactHeight
         self.useLiquidGlass = useLiquidGlass
+        self.inlineHeightOverride = inlineHeightOverride
         self.onOpenFullscreen = onOpenFullscreen
         self.onLongPress = onLongPress
     }
 
+    private var resolvedInlineHeight: CGFloat {
+        if let override = inlineHeightOverride, override > 40 {
+            return override
+        }
+        return compactHeight ? 50 : 58
+    }
+
     private var barHeight: CGFloat {
-        compactHeight ? (isInline ? 52 : 46) : (isInline ? 62 : 50)
+        isInline ? resolvedInlineHeight : (compactHeight ? 44 : 48)
     }
 
     // MARK: - Rubber Band Resistance Helper (1.5 Zeichen / ~14pt Schwelle mit spürbarem Widerstand)
@@ -268,12 +278,12 @@ public struct PlayerBarView: View {
         HStack(spacing: 10) {
             // Antippbarer & Wischbarer Info-Bereich (Cover bleibt fest, nur Text gleitet)
             HStack(spacing: 10) {
-                // Mini Cover Artwork (38x38, 8pt Radius) - Prefer loaded artwork or local offline cover
+                // Mini Cover Artwork (34x34, 8pt Radius) - Prefer loaded artwork or local offline cover
                 if let artwork = player.nowPlayingArtwork {
                     Image(uiImage: artwork)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 34, height: 34)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .shadow(color: Color.black.opacity(0.30), radius: 3, y: 1)
                 } else {
@@ -283,12 +293,12 @@ public struct PlayerBarView: View {
                         image
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: 38, height: 38)
+                            .frame(width: 34, height: 34)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                     } placeholder: {
                         RoundedRectangle(cornerRadius: 8)
                             .fill(Color.white.opacity(0.12))
-                            .frame(width: 38, height: 38)
+                            .frame(width: 34, height: 34)
                     }
                     .shadow(color: Color.black.opacity(0.30), radius: 3, y: 1)
                 }
@@ -341,7 +351,7 @@ public struct PlayerBarView: View {
             .buttonStyle(PlainButtonStyle())
         }
         .padding(.horizontal, 12)
-        .frame(height: compactHeight ? 52 : 62)
+        .frame(height: resolvedInlineHeight)
     }
 
     // MARK: - Vollwertige Schwebende Minibar (Im Ruhezustand über der durchgehenden Leiste)
@@ -352,17 +362,17 @@ public struct PlayerBarView: View {
         HStack(spacing: 10) {
             // Linker Bereich: Cover + Titel + Interpret (Cover bleibt fest, nur Text gleitet)
             HStack(spacing: 10) {
-                // Kompaktes Cover-Artwork (34x34 wie in Apple Music für sauberen Kapsel-Abstand)
+                // Kompaktes Cover-Artwork (32x32 wie in Apple Music für sauberen Kapsel-Abstand)
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(Color.white.opacity(0.08))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
 
                     if let artwork = player.nowPlayingArtwork {
                         Image(uiImage: artwork)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 32)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     } else {
                         let offlineCover = offlineManager.localCoverFileURL(for: track.id)
@@ -371,7 +381,7 @@ public struct PlayerBarView: View {
                             image
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 32, height: 32)
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         } placeholder: {
                             Image(systemName: "music.note")
@@ -380,7 +390,7 @@ public struct PlayerBarView: View {
                         }
                     }
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: 32, height: 32)
                 .shadow(color: Color.black.opacity(0.25), radius: 3, y: 1.5)
 
                 // Titel und Interpret - Nur dieser Textblock gleitet beim Wischen mit dynamischem Rand-Fade!
@@ -468,6 +478,6 @@ public struct PlayerBarView: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 12)
-        .frame(height: compactHeight ? 46 : 50)
+        .frame(height: compactHeight ? 44 : 48)
     }
 }
