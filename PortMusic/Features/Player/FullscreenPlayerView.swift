@@ -364,20 +364,7 @@ public struct FullscreenPlayerView: View {
                                     .foregroundColor(.white)
                                     .lineLimit(1)
 
-                                Button(action: navigateToCurrentArtist) {
-                                    HStack(spacing: 4) {
-                                        Text(player.currentTrack?.artist ?? "Unbekannter Interpret")
-                                            .font(.system(size: 13.5, weight: .regular))
-                                            .foregroundColor(Color.white.opacity(0.75))
-                                            .lineLimit(1)
-                                        if let cur = player.currentTrack, !cur.isLive, !cur.artist.isEmpty, cur.artist.lowercased() != "unbekannter interpret" {
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundColor(Color.white.opacity(0.45))
-                                        }
-                                    }
-                                }
-                                .buttonStyle(PlainButtonStyle())
+                                artistSubtitleButton(fontSize: 13.5, chevronSize: 10)
                             }
 
                             Spacer(minLength: 4)
@@ -867,20 +854,7 @@ public struct FullscreenPlayerView: View {
                     .foregroundColor(Color.white)
                     .lineLimit(1)
 
-                Button(action: navigateToCurrentArtist) {
-                    HStack(spacing: 4) {
-                        Text(player.currentTrack?.artist ?? "Unbekannter Interpret")
-                            .font(.system(size: 16, weight: .regular))
-                            .foregroundColor(Color.white.opacity(0.75))
-                            .lineLimit(1)
-                        if let cur = player.currentTrack, !cur.isLive, !cur.artist.isEmpty, cur.artist.lowercased() != "unbekannter interpret" {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(Color.white.opacity(0.45))
-                        }
-                    }
-                }
-                .buttonStyle(PlainButtonStyle())
+                artistSubtitleButton(fontSize: 16, chevronSize: 11)
             }
 
             Spacer()
@@ -1422,6 +1396,50 @@ public struct FullscreenPlayerView: View {
         }
         await MainActor.run {
             self.isLoadingLyrics = false
+        }
+    }
+
+    @ViewBuilder
+    private func artistSubtitleButton(fontSize: CGFloat, chevronSize: CGFloat) -> some View {
+        let labelContent = HStack(spacing: 4) {
+            Text(player.currentTrack?.artist ?? "Unbekannter Interpret")
+                .font(.system(size: fontSize, weight: .regular))
+                .foregroundColor(Color.white.opacity(0.75))
+                .lineLimit(1)
+            if let cur = player.currentTrack, !cur.isLive, !cur.resolvedArtists.isEmpty {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: chevronSize, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.45))
+            }
+        }
+
+        if let cur = player.currentTrack, !cur.isLive {
+            let artists = cur.resolvedArtists
+            if artists.count > 1 {
+                Menu {
+                    ForEach(artists, id: \.self) { artistName in
+                        Button(action: {
+                            navigateToArtist(artistName)
+                        }) {
+                            Label(artistName, systemImage: "person.fill")
+                        }
+                    }
+                } label: {
+                    labelContent
+                }
+                .buttonStyle(PlainButtonStyle())
+            } else {
+                Button(action: {
+                    if let single = artists.first {
+                        navigateToArtist(single)
+                    }
+                }) {
+                    labelContent
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        } else {
+            labelContent
         }
     }
 
