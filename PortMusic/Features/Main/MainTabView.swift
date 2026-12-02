@@ -312,9 +312,7 @@ public struct MainTabView: View {
                             : targetExpandedBottomFromScreen
                         let bottomPaddingAboveSafeArea = max(0, targetBottomFromScreen - safeBottom)
                         let bottomSafeAreaOverlapY = max(0, safeBottom - targetBottomFromScreen)
-                        let baseHorizontalInset: CGFloat = (effectiveIsMinimized && !isPhoneLandscape)
-                            ? max(18, measuredTabBarMetrics.horizontalInset > 12 ? measuredTabBarMetrics.horizontalInset : 22)
-                            : 16
+                        let baseHorizontalInset: CGFloat = (effectiveIsMinimized && !isPhoneLandscape) ? 18 : 16
 
                         PortBottomGlassContainer(spacing: isPhoneLandscape ? 8 : 10, glassMergeSpacing: 5) {
                             // 1. Linker Kreis: Aktiver Tab

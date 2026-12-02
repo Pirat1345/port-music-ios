@@ -99,7 +99,7 @@ public struct PlayerBarView: View {
                         .transition(AnyTransition.opacity)
                 }
             }
-            .frame(height: barHeight)
+            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
             .contentShape(Capsule())
             .portLiquidGlassCapsule(interactive: true, enabled: useLiquidGlass)
             .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isInline)
@@ -351,7 +351,7 @@ public struct PlayerBarView: View {
             .buttonStyle(PlainButtonStyle())
         }
         .padding(.horizontal, 12)
-        .frame(height: resolvedInlineHeight)
+        .frame(maxWidth: .infinity, minHeight: resolvedInlineHeight, maxHeight: resolvedInlineHeight)
     }
 
     // MARK: - Vollwertige Schwebende Minibar (Im Ruhezustand über der durchgehenden Leiste)
