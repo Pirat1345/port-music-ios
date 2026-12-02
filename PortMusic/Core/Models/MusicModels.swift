@@ -383,6 +383,7 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         id: String,
         title: String,
         artist: String,
+        artists: [String]? = nil,
         album: String? = nil,
         duration: String? = nil,
         durationSeconds: Int? = nil,
@@ -395,6 +396,7 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         self.id = id
         self.title = title
         self.artist = artist
+        self.artists = artists
         self.album = album
         self.duration = duration
         self.durationSeconds = durationSeconds
@@ -537,6 +539,7 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         id: String,
         title: String,
         artist: String,
+        artists: [String]? = nil,
         album: String? = nil,
         duration: String? = nil,
         durationSeconds: Int? = nil,
@@ -547,6 +550,7 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         self.id = id
         self.title = title
         self.artist = artist
+        self.artists = artists
         self.album = album
         self.duration = duration
         self.durationSeconds = durationSeconds
@@ -817,6 +821,7 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         id: String,
         title: String,
         artist: String,
+        artists: [String]? = nil,
         album: String? = nil,
         duration: String? = "0:00",
         durationSeconds: Double? = 0,
@@ -829,6 +834,7 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         self.id = id
         self.title = title
         self.artist = artist
+        self.artists = artists
         self.album = album
         self.duration = duration
         self.durationSeconds = durationSeconds
