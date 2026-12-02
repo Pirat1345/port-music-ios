@@ -28,6 +28,7 @@ public struct FullscreenPlayerView: View {
     @State private var isScrubbing: Bool = false
     @State private var isAdjustingVolume: Bool = false
     @State private var showQueueSheet: Bool = false
+    @State private var showAddToPlaylistSheet: Bool = false
     @State private var isFavorite: Bool = false
     @State private var showLyrics: Bool = false
     @State private var showInlineQueue: Bool = false
@@ -224,11 +225,21 @@ public struct FullscreenPlayerView: View {
         .sheet(isPresented: $showQueueSheet) {
             QueueSheetView(serverURL: serverURL, onClose: { showQueueSheet = false })
         }
+        .portTranslucentPlaylistCover(isPresented: $showAddToPlaylistSheet) {
+            if let current = player.currentTrack {
+                AddToPlaylistSheet(track: current, serverURL: serverURL)
+            }
+        }
         .onAppear {
             volumeManager.syncVolume()
             self.volume = volumeManager.volume
             if let track = player.currentTrack {
                 self.isFavorite = FavoritesManager.shared.isFavorite(trackId: track.id)
+            }
+        }
+        .onReceive(volumeManager.$volume) { newVolume in
+            if !isAdjustingVolume {
+                self.volume = newVolume
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
@@ -945,16 +956,19 @@ public struct FullscreenPlayerView: View {
                     Divider()
                 }
 
+                if let cur = player.currentTrack, !cur.isLive {
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showAddToPlaylistSheet = true
+                    }) {
+                        Label("Zu Playlist hinzufügen", systemImage: "text.badge.plus")
+                    }
+                }
+
                 if let cur = player.currentTrack, !cur.isLive, !cur.artist.isEmpty, cur.artist.lowercased() != "unbekannter interpret" {
                     Button(action: navigateToCurrentArtist) {
                         Label("Zum Künstler", systemImage: "person.fill")
                     }
-                }
-
-                Button(action: {
-                    showQueueSheet = true
-                }) {
-                    Label("Komplette Warteschlange", systemImage: "list.bullet")
                 }
             } label: {
                 ZStack {
@@ -1691,48 +1705,30 @@ private struct FullscreenScrubberView: View {
                             .foregroundColor(Color.white.opacity(0.60))
                     }
 
-                    let isOfflineTrack = player.isPlayingOffline || (player.currentTrack.map { offlineManager.isDownloaded(trackId: $0.id) } ?? false)
-                    if isOfflineTrack {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(Color(hex: "#10b981"))
-                            Text("Offline · Lokal")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .foregroundColor(Color.white.opacity(0.92))
+                    let qualityTitle: String = {
+                        if let current = player.currentTrack,
+                           player.isPlayingOffline || offlineManager.isDownloaded(trackId: current.id) {
+                            let offlineQ = offlineManager.resolvedAudioQuality(for: current.id)
+                            return offlineQ == "low" ? "Low" : "High"
                         }
+                        if sessionManager.isDataSaverActive {
+                            return "Low · Sparmodus"
+                        }
+                        return sessionManager.effectiveAudioQuality == "low" ? "Low" : "High"
+                    }()
+                    Text(qualityTitle)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(Color.white.opacity(0.85))
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 3.5)
+                        .padding(.vertical, 3)
                         .background(
                             Capsule()
-                                .fill(Color(hex: "#10b981").opacity(0.18))
+                                .fill(Color.white.opacity(0.14))
                                 .overlay(
                                     Capsule()
-                                        .stroke(Color(hex: "#10b981").opacity(0.35), lineWidth: 0.6)
+                                        .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
                                 )
                         )
-                    } else {
-                        let effectiveQ = sessionManager.effectiveAudioQuality
-                        let qualityTitle: String = {
-                            if sessionManager.isDataSaverActive {
-                                return "Low · Sparmodus"
-                            }
-                            return effectiveQ == "low" ? "Low" : "High"
-                        }()
-                        Text(qualityTitle)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundColor(Color.white.opacity(0.85))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3)
-                            .background(
-                                Capsule()
-                                    .fill(Color.white.opacity(0.14))
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
-                                    )
-                            )
-                    }
                 }
                 .frame(maxWidth: .infinity)
             }

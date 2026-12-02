@@ -2809,6 +2809,29 @@ public final class MusicService {
         }
     }
 
+    public func removeTrackFromPlaylist(playlistId: String, trackId: String, serverURL: String, token: String?) async -> Bool {
+        let base = cleanURL(serverURL)
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let encodedPlaylistId = playlistId.addingPercentEncoding(withAllowedCharacters: allowed) ?? playlistId
+        let encodedTrackId = trackId.addingPercentEncoding(withAllowedCharacters: allowed) ?? trackId
+        guard let url = URL(string: "\(base)/api/playlists/\(encodedPlaylistId)/tracks/\(encodedTrackId)") else { return false }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.setValue(currentDeviceId, forHTTPHeaderField: "X-Device-ID")
+        if let tok = token, !tok.isEmpty {
+            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            request.setValue(tok, forHTTPHeaderField: "x-session-token")
+        }
+
+        do {
+            let (_, response) = try await session.data(for: request)
+            return (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
+    }
+
     public func previewImportPlaylist(url inputUrl: String, serverURL: String, token: String?) async -> (preview: PlaylistImportPreview?, error: String?) {
         let base = cleanURL(serverURL)
         guard let url = URL(string: "\(base)/api/discovery/playlist-preview") else {

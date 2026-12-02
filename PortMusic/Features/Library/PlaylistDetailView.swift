@@ -19,6 +19,7 @@ public struct PlaylistDetailView: View {
     @State private var errorMessage: String? = nil
     @State private var searchQuery: String = ""
     @State private var showShareSheet: Bool = false
+    @State private var canRemoveTracks: Bool = false
 
     public init(
         playlistId: String,
@@ -523,7 +524,11 @@ public struct PlaylistDetailView: View {
                             isLiked: false,
                             isDownloaded: offlineManager.isDownloaded(trackId: track.id),
                             showCover: true,
-                            showTrackNumber: false
+                            showTrackNumber: false,
+                            excludedPlaylistId: playlistId,
+                            onRemoveFromPlaylist: canRemoveTracks ? {
+                                removeTrack(track)
+                            } : nil
                         )
                     }
                 }
@@ -624,8 +629,11 @@ public struct PlaylistDetailView: View {
         // 1. Try Discovery Playlist (/api/discovery/playlist/:id)
         if let detail = await MusicService.shared.fetchDiscoveryPlaylist(id: playlistId, serverURL: serverURL, token: token) {
             let netTracks = detail.tracks.map { $0.toTrack() }
+            let (statePlaylists, _) = await MusicService.shared.fetchUserState(serverURL: serverURL, token: token)
+            let isOwnedOrEditable = statePlaylists.contains(where: { $0.id == playlistId })
             await MainActor.run {
                 self.playlistData = detail
+                self.canRemoveTracks = isOwnedOrEditable
                 if !netTracks.isEmpty || self.tracks.isEmpty {
                     self.tracks = netTracks
                 }
@@ -650,6 +658,7 @@ public struct PlaylistDetailView: View {
             let netTracks = found.tracks.map { $0.toTrack() }
             await MainActor.run {
                 self.playlistData = found
+                self.canRemoveTracks = true
                 if !netTracks.isEmpty || self.tracks.isEmpty {
                     self.tracks = netTracks
                 }
@@ -672,6 +681,29 @@ public struct PlaylistDetailView: View {
             self.isLoading = false
             if self.tracks.isEmpty {
                 self.errorMessage = "Playlist konnte nicht geladen werden"
+            }
+        }
+    }
+
+    private func removeTrack(_ track: Track) {
+        let snapshot = tracks
+        withAnimation(.easeInOut(duration: 0.2)) {
+            tracks.removeAll { $0.id == track.id }
+        }
+        OfflineDownloadManager.shared.unlinkTrackFromPlaylist(trackId: track.id, playlistId: playlistId)
+
+        let token = SessionManager.shared.currentToken
+        Task {
+            let ok = await MusicService.shared.removeTrackFromPlaylist(
+                playlistId: playlistId,
+                trackId: track.id,
+                serverURL: serverURL,
+                token: token
+            )
+            if !ok {
+                await MainActor.run {
+                    self.tracks = snapshot
+                }
             }
         }
     }

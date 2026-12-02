@@ -12,6 +12,7 @@ public struct OfflineTrackRecord: Codable, Identifiable, Equatable {
     public let sizeBytes: Int64
     public let downloadedAt: Date
     public var playlistIds: [String]
+    public let audioQuality: String?
 
     public init(
         track: Track,
@@ -20,7 +21,8 @@ public struct OfflineTrackRecord: Codable, Identifiable, Equatable {
         localLyricsFileName: String? = nil,
         sizeBytes: Int64 = 0,
         downloadedAt: Date = Date(),
-        playlistIds: [String] = []
+        playlistIds: [String] = [],
+        audioQuality: String? = nil
     ) {
         self.track = track
         self.localFileName = localFileName
@@ -29,6 +31,7 @@ public struct OfflineTrackRecord: Codable, Identifiable, Equatable {
         self.sizeBytes = sizeBytes
         self.downloadedAt = downloadedAt
         self.playlistIds = playlistIds
+        self.audioQuality = audioQuality
     }
 }
 
@@ -219,7 +222,8 @@ public final class OfflineDownloadManager: ObservableObject {
                     localLyricsFileName: cleanLyricsName,
                     sizeBytes: record.sizeBytes,
                     downloadedAt: record.downloadedAt,
-                    playlistIds: record.playlistIds
+                    playlistIds: record.playlistIds,
+                    audioQuality: record.audioQuality
                 )
             }
         }
@@ -569,7 +573,8 @@ public final class OfflineDownloadManager: ObservableObject {
                         localLyricsFileName: lrcName,
                         sizeBytes: record.sizeBytes,
                         downloadedAt: record.downloadedAt,
-                        playlistIds: record.playlistIds
+                        playlistIds: record.playlistIds,
+                        audioQuality: record.audioQuality
                     )
                     records[track.id] = record
                     saveManifest()
@@ -588,6 +593,7 @@ public final class OfflineDownloadManager: ObservableObject {
 
         downloadingTrackIds.insert(track.id)
         downloadProgressMap[track.id] = 0.05
+        let downloadQuality = PortNetworkFirewall.shared.effectiveAudioQuality == "low" ? "low" : "high"
 
         let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let safeTrackId = track.id
@@ -624,7 +630,8 @@ public final class OfflineDownloadManager: ObservableObject {
             if var dlComponents = URLComponents(string: "\(base)/api/tracks/\(encodedId)/download") {
                 var qItems: [URLQueryItem] = [
                     URLQueryItem(name: "title", value: track.title),
-                    URLQueryItem(name: "artist", value: track.artist)
+                    URLQueryItem(name: "artist", value: track.artist),
+                    URLQueryItem(name: "quality", value: downloadQuality)
                 ]
                 if let alb = track.album, !alb.isEmpty { qItems.append(URLQueryItem(name: "album", value: alb)) }
                 if let cov = track.coverUrl ?? track.cover, !cov.isEmpty { qItems.append(URLQueryItem(name: "cover", value: cov)) }
@@ -718,7 +725,8 @@ public final class OfflineDownloadManager: ObservableObject {
                 localLyricsFileName: localLyricsName,
                 sizeBytes: size,
                 downloadedAt: Date(),
-                playlistIds: pIds
+                playlistIds: pIds,
+                audioQuality: downloadQuality
             )
 
             self.records[track.id] = record
@@ -1172,6 +1180,35 @@ public final class OfflineDownloadManager: ObservableObject {
             if mime.contains("wav") { return "wav" }
         }
         return "m4a"
+    }
+
+    public func resolvedAudioQuality(for trackId: String) -> String {
+        if let rec = records[trackId] {
+            if let recorded = rec.audioQuality?.lowercased(), !recorded.isEmpty {
+                return recorded == "low" ? "low" : "high"
+            }
+            if rec.sizeBytes > 0, rec.track.durationSeconds > 10 {
+                let estimatedBitrateBps = (Double(rec.sizeBytes) * 8.0) / rec.track.durationSeconds
+                return estimatedBitrateBps < 150_000 ? "low" : "high"
+            }
+        }
+        return PortNetworkFirewall.shared.effectiveAudioQuality == "low" ? "low" : "high"
+    }
+
+    public func unlinkTrackFromPlaylist(trackId: String, playlistId: String) {
+        if var meta = playlistMetas[playlistId] {
+            meta.orderedTrackIds.removeAll { $0 == trackId }
+            playlistMetas[playlistId] = meta
+            savePlaylistMetas()
+        }
+        guard var rec = records[trackId] else { return }
+        rec.playlistIds.removeAll { $0 == playlistId }
+        if rec.playlistIds.isEmpty {
+            removeDownload(trackId: trackId)
+        } else {
+            records[trackId] = rec
+            saveManifest()
+        }
     }
 
     public func removeDownload(trackId: String) {

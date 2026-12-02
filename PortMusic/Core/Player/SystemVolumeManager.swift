@@ -8,16 +8,19 @@ public final class SystemVolumeManager: ObservableObject {
     public static let shared = SystemVolumeManager()
 
     @Published public var volume: Float = 0.5
+    private var volumeView: MPVolumeView?
     private var volumeSlider: UISlider?
     private var cancellables = Set<AnyCancellable>()
+    private var outputVolumeObservation: NSKeyValueObservation?
 
     private init() {
-        let current = AVAudioSession.sharedInstance().outputVolume
-        self.volume = current > 0 ? current : 0.5
+        let session = AVAudioSession.sharedInstance()
+        self.volume = session.outputVolume
 
-        // Hidden MPVolumeView to obtain the system volume slider
+        // Retain hidden MPVolumeView so programmatic slider changes remain connected
         let volumeView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
         volumeView.alpha = 0.0001
+        self.volumeView = volumeView
         for subview in volumeView.subviews {
             if let slider = subview as? UISlider {
                 self.volumeSlider = slider
@@ -25,14 +28,26 @@ public final class SystemVolumeManager: ObservableObject {
             }
         }
 
-        // Listen for hardware volume button presses & output volume changes
+        // Reliable KVO observation for hardware volume buttons (+ / -)
+        self.outputVolumeObservation = session.observe(\.outputVolume, options: [.initial, .new]) { [weak self] audioSession, change in
+            let updated = change.newValue ?? audioSession.outputVolume
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if abs(self.volume - updated) > 0.001 {
+                    self.volume = updated
+                }
+            }
+        }
+
+        // Secondary system notification fallback for hardware volume button presses
         NotificationCenter.default.publisher(for: NSNotification.Name("AVSystemController_SystemVolumeDidChangeNotification"))
             .receive(on: RunLoop.main)
             .sink { [weak self] notif in
-                if let vol = notif.userInfo?["AVSystemController_AudioVolumeNotificationParameter"] as? Float {
-                    self?.volume = vol
-                } else {
-                    self?.volume = AVAudioSession.sharedInstance().outputVolume
+                guard let self = self else { return }
+                let updated = (notif.userInfo?["AVSystemController_AudioVolumeNotificationParameter"] as? Float)
+                    ?? AVAudioSession.sharedInstance().outputVolume
+                if abs(self.volume - updated) > 0.001 {
+                    self.volume = updated
                 }
             }
             .store(in: &cancellables)

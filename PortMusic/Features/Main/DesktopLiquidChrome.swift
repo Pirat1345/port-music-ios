@@ -725,6 +725,9 @@ public struct DesktopLiquidPlayerBar: View {
                 volumeManager.syncVolume()
                 volume = volumeManager.volume
             }
+            .onReceive(volumeManager.$volume) { newVolume in
+                self.volume = newVolume
+            }
         }
     }
 

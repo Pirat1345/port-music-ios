@@ -527,3 +527,337 @@ public struct ImportPlaylistSheet: View {
         }
     }
 }
+
+// MARK: - Add Track To Playlist Dialog ("Zu Playlist hinzufügen")
+public struct AddToPlaylistSheet: View {
+    public let track: Track
+    public let serverURL: String
+    public var excludedPlaylistId: String? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var offlineManager = OfflineDownloadManager.shared
+    @State private var playlists: [DiscoveryPlaylist] = []
+    @State private var isLoading: Bool = true
+    @State private var addingPlaylistId: String? = nil
+    @State private var showNewPlaylistField: Bool = false
+    @State private var newPlaylistTitle: String = ""
+    @State private var isCreatingAndAdding: Bool = false
+    @State private var errorText: String? = nil
+
+    public init(track: Track, serverURL: String, excludedPlaylistId: String? = nil) {
+        self.track = track
+        self.serverURL = serverURL
+        self.excludedPlaylistId = excludedPlaylistId
+    }
+
+    private var isBusy: Bool {
+        addingPlaylistId != nil || isCreatingAndAdding
+    }
+
+    public var body: some View {
+        PortTranslucentDialogContainer(
+            canDismissOnBackdrop: !isBusy,
+            onDismiss: { dismiss() }
+        ) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    let localCov = offlineManager.localCoverFileURL(for: track.id)
+                    let resolvedCov = localCov ?? resolveCoverURL(track.coverUrl, serverURL: serverURL)
+                    PortCachedAsyncImage(url: resolvedCov) { img in
+                        img.resizable().aspectRatio(contentMode: .fill)
+                    } placeholder: {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.10))
+                            .overlay(
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 16))
+                                    .foregroundColor(Color.white.opacity(0.45))
+                            )
+                    }
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Zu Playlist hinzufügen")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(.white)
+                        Text("\(track.title) · \(track.artist)")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                }
+
+                if showNewPlaylistField {
+                    VStack(spacing: 10) {
+                        TextField("Name der neuen Playlist", text: $newPlaylistTitle)
+                            .font(.system(size: 15))
+                            .foregroundColor(.white)
+                            .submitLabel(.done)
+                            .onSubmit {
+                                Task { await createAndAdd() }
+                            }
+                            .modifier(TranslucentDialogInputModifier(cornerRadius: 18))
+
+                        HStack(spacing: 8) {
+                            Button(action: {
+                                showNewPlaylistField = false
+                                newPlaylistTitle = ""
+                                errorText = nil
+                            }) {
+                                Text("Zurück")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(Color.white.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .disabled(isCreatingAndAdding)
+
+                            Button(action: {
+                                Task { await createAndAdd() }
+                            }) {
+                                HStack(spacing: 6) {
+                                    if isCreatingAndAdding {
+                                        ProgressView()
+                                            .tint(.white)
+                                            .scaleEffect(0.8)
+                                    }
+                                    Text(isCreatingAndAdding ? "Lädt..." : "Erstellen & Hinzufügen")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(
+                                    newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreatingAndAdding
+                                        ? Color.white.opacity(0.08)
+                                        : Color.white.opacity(0.24)
+                                )
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .disabled(newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreatingAndAdding)
+                        }
+                    }
+                } else {
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showNewPlaylistField = true
+                        errorText = nil
+                    }) {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.white.opacity(0.14))
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(.white)
+                            }
+                            Text("Neue Playlist erstellen")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .disabled(isBusy)
+
+                    if isLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.85)
+                            Text("Playlists werden geladen...")
+                                .font(.system(size: 13))
+                                .foregroundColor(Color.white.opacity(0.65))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 18)
+                    } else if playlists.isEmpty {
+                        Text("Keine weiteren Playlists gefunden.")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color.white.opacity(0.55))
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 14)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: 6) {
+                                ForEach(playlists) { pl in
+                                    Button(action: {
+                                        Task { await addToExisting(pl) }
+                                    }) {
+                                        HStack(spacing: 11) {
+                                            let covUrl = resolveCoverURL(pl.cover, serverURL: serverURL)
+                                            PortCachedAsyncImage(url: covUrl) { img in
+                                                img.resizable().aspectRatio(contentMode: .fill)
+                                            } placeholder: {
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill(Color.white.opacity(0.10))
+                                                    .overlay(
+                                                        Image(systemName: "music.note.list")
+                                                            .font(.system(size: 14))
+                                                            .foregroundColor(Color.white.opacity(0.45))
+                                                    )
+                                            }
+                                            .frame(width: 38, height: 38)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(pl.title)
+                                                    .font(.system(size: 14.5, weight: .semibold))
+                                                    .foregroundColor(.white)
+                                                    .lineLimit(1)
+                                                if let count = pl.nbTracks {
+                                                    Text("\(count) Titel")
+                                                        .font(.system(size: 12))
+                                                        .foregroundColor(Color.white.opacity(0.55))
+                                                }
+                                            }
+
+                                            Spacer()
+
+                                            if addingPlaylistId == pl.id {
+                                                ProgressView()
+                                                    .tint(.white)
+                                                    .scaleEffect(0.8)
+                                            } else {
+                                                Image(systemName: "plus.circle")
+                                                    .font(.system(size: 17))
+                                                    .foregroundColor(Color.white.opacity(0.65))
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(Color.white.opacity(0.06))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    .buttonStyle(PlainButtonStyle())
+                                    .disabled(isBusy)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 240)
+                    }
+                }
+
+                if let err = errorText {
+                    Text(err)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Color(hex: "#fca5a5"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button(action: { dismiss() }) {
+                    Text("Abbrechen")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .disabled(isBusy)
+            }
+        }
+        .task {
+            await loadPlaylists()
+        }
+    }
+
+    private func isSystemOrExternalPlaylist(_ pl: DiscoveryPlaylist) -> Bool {
+        let lowerTitle = pl.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if pl.id == "liked_songs" || pl.id == "favorites" || pl.id == "_single_" || lowerTitle == "lieblingssongs" {
+            return true
+        }
+        if let excluded = excludedPlaylistId, pl.id == excluded {
+            return true
+        }
+        return pl.id.hasPrefix("apple:") || pl.id.hasPrefix("dz_") || pl.id.hasPrefix("sp_") || pl.id.hasPrefix("pl.")
+    }
+
+    private func loadPlaylists() async {
+        isLoading = true
+        let token = SessionManager.shared.currentToken
+        let fetched = await MusicService.shared.fetchPlaylists(serverURL: serverURL, token: token)
+        await MainActor.run {
+            self.playlists = fetched.filter { !isSystemOrExternalPlaylist($0) }
+            self.isLoading = false
+        }
+    }
+
+    private func addToExisting(_ playlist: DiscoveryPlaylist) async {
+        guard !SessionManager.shared.isOfflineMode else {
+            errorText = "Im Offline-Modus nicht verfügbar."
+            return
+        }
+        addingPlaylistId = playlist.id
+        errorText = nil
+        let token = SessionManager.shared.currentToken
+        let ok = await MusicService.shared.addTrackToPlaylist(
+            playlistId: playlist.id,
+            track: track,
+            serverURL: serverURL,
+            token: token
+        )
+        await MainActor.run {
+            addingPlaylistId = nil
+            if ok {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                dismiss()
+            } else {
+                errorText = "Song konnte nicht zur Playlist hinzugefügt werden."
+            }
+        }
+    }
+
+    private func createAndAdd() async {
+        let trimmed = newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard !SessionManager.shared.isOfflineMode else {
+            errorText = "Im Offline-Modus nicht verfügbar."
+            return
+        }
+        isCreatingAndAdding = true
+        errorText = nil
+        let token = SessionManager.shared.currentToken
+
+        guard let created = await MusicService.shared.createPlaylist(
+            title: trimmed,
+            description: "",
+            serverURL: serverURL,
+            token: token
+        ) else {
+            await MainActor.run {
+                isCreatingAndAdding = false
+                errorText = "Playlist konnte nicht erstellt werden."
+            }
+            return
+        }
+
+        let ok = await MusicService.shared.addTrackToPlaylist(
+            playlistId: created.id,
+            track: track,
+            serverURL: serverURL,
+            token: token
+        )
+        await MainActor.run {
+            isCreatingAndAdding = false
+            if ok {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                dismiss()
+            } else {
+                errorText = "Playlist erstellt, aber Titel konnte nicht hinzugefügt werden."
+            }
+        }
+    }
+}

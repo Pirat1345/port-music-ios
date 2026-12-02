@@ -45,6 +45,8 @@ public struct TrackRowView: View {
     public var onSelectArtist: ((String) -> Void)? = nil
     public var onSelectAlbum: ((String) -> Void)? = nil
     public var onAddToPlaylist: (() -> Void)? = nil
+    public var onRemoveFromPlaylist: (() -> Void)? = nil
+    public var excludedPlaylistId: String? = nil
     public var onTap: (() -> Void)? = nil
 
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -52,6 +54,7 @@ public struct TrackRowView: View {
     @ObservedObject private var sessionManager = SessionManager.shared
     @State private var localLiked: Bool = false
     @State private var showShareSheet: Bool = false
+    @State private var showAddToPlaylistSheet: Bool = false
 
     public init(
         track: Track,
@@ -66,6 +69,8 @@ public struct TrackRowView: View {
         onSelectArtist: ((String) -> Void)? = nil,
         onSelectAlbum: ((String) -> Void)? = nil,
         onAddToPlaylist: (() -> Void)? = nil,
+        onRemoveFromPlaylist: (() -> Void)? = nil,
+        excludedPlaylistId: String? = nil,
         onTap: (() -> Void)? = nil
     ) {
         self.track = track
@@ -80,6 +85,8 @@ public struct TrackRowView: View {
         self.onSelectArtist = onSelectArtist
         self.onSelectAlbum = onSelectAlbum
         self.onAddToPlaylist = onAddToPlaylist
+        self.onRemoveFromPlaylist = onRemoveFromPlaylist
+        self.excludedPlaylistId = excludedPlaylistId
         self.onTap = onTap
         self._localLiked = State(initialValue: isLiked)
     }
@@ -124,18 +131,13 @@ public struct TrackRowView: View {
 
             Spacer(minLength: 6)
 
-            // Right-Side Controls: Echter Offline-Status (ladend / gespeichert / offline nicht verfuegbar), Heart & Menu
+            // Right-Side Controls: Ladestatus / offline nicht verfügbar, Heart & Menu (grüner Download-Pfeil nur beim Interpreten)
             HStack(spacing: 4) {
                 if isCurrentlyDownloading {
                     ProgressView()
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         .scaleEffect(0.72)
                         .frame(width: 18, height: 18)
-                        .padding(.trailing, 2)
-                } else if isActuallyDownloaded {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundColor(Color(hex: "#10b981"))
                         .padding(.trailing, 2)
                 } else if isUnavailableOffline {
                     Image(systemName: "wifi.slash")
@@ -188,6 +190,13 @@ public struct TrackRowView: View {
                 "Höre '\(track.title)' von \(track.artist) auf Port Music",
                 serverURL
             ])
+        }
+        .portTranslucentPlaylistCover(isPresented: $showAddToPlaylistSheet) {
+            AddToPlaylistSheet(
+                track: track,
+                serverURL: serverURL,
+                excludedPlaylistId: excludedPlaylistId
+            )
         }
     }
 
@@ -334,13 +343,27 @@ public struct TrackRowView: View {
                 Label("Zur Warteschlange hinzufügen", systemImage: "text.append")
             }
 
-            if let onAddToPlaylist = onAddToPlaylist {
+            if !track.isLive {
                 Button(action: {
                     let generator = UIImpactFeedbackGenerator(style: .light)
                     generator.impactOccurred()
-                    onAddToPlaylist()
+                    if let onAddToPlaylist = onAddToPlaylist {
+                        onAddToPlaylist()
+                    } else {
+                        showAddToPlaylistSheet = true
+                    }
                 }) {
-                    Label("Zu Playlist hinzufügen", systemImage: "music.note.list")
+                    Label("Zu Playlist hinzufügen", systemImage: "text.badge.plus")
+                }
+            }
+
+            if let onRemoveFromPlaylist = onRemoveFromPlaylist {
+                Button(role: .destructive, action: {
+                    let generator = UIImpactFeedbackGenerator(style: .medium)
+                    generator.impactOccurred()
+                    onRemoveFromPlaylist()
+                }) {
+                    Label("Aus Playlist entfernen", systemImage: "minus.circle")
                 }
             }
 
