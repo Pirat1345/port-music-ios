@@ -367,19 +367,26 @@ public struct TrackRowView: View {
                 }
             }
 
-            if !track.artist.isEmpty && track.artist.lowercased() != "unbekannter interpret" && !track.isLive {
-                Button(action: {
-                    if let onSelectArtist = onSelectArtist {
-                        onSelectArtist(track.artist)
-                    } else {
-                        NotificationCenter.default.post(
-                            name: .portMusicNavigateToArtist,
-                            object: nil,
-                            userInfo: ["name": track.artist]
-                        )
+            let resolvedArtists = track.resolvedArtists
+            if !resolvedArtists.isEmpty && !track.isLive {
+                if resolvedArtists.count == 1, let singleArtist = resolvedArtists.first {
+                    Button(action: {
+                        navigateToArtist(singleArtist)
+                    }) {
+                        Label("Zu Künstler: \(singleArtist)", systemImage: "person.fill")
                     }
-                }) {
-                    Label("Zu Künstler: \(track.artist)", systemImage: "person.fill")
+                } else {
+                    Menu {
+                        ForEach(resolvedArtists, id: \.self) { artistName in
+                            Button(action: {
+                                navigateToArtist(artistName)
+                            }) {
+                                Label(artistName, systemImage: "person.fill")
+                            }
+                        }
+                    } label: {
+                        Label("Zu Künstler", systemImage: "person.2.fill")
+                    }
                 }
             }
 
@@ -409,6 +416,20 @@ public struct TrackRowView: View {
     }
 
     // MARK: - Actions
+    private func navigateToArtist(_ artistName: String) {
+        let trimmed = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "unbekannter interpret" else { return }
+        if let onSelectArtist = onSelectArtist {
+            onSelectArtist(trimmed)
+        } else {
+            NotificationCenter.default.post(
+                name: .portMusicNavigateToArtist,
+                object: nil,
+                userInfo: ["name": trimmed]
+            )
+        }
+    }
+
     private func handleRowTap() {
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()

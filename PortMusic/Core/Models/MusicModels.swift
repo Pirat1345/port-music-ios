@@ -1,10 +1,195 @@
 import Foundation
 
+// MARK: - Band-Aware Multi-Artist Parser
+public enum PortArtistParser {
+    private static let protectedArtistNames: [String] = [
+        "Crosby, Stills, Nash & Young",
+        "King Gizzard & The Lizard Wizard",
+        "Nick Cave & The Bad Seeds",
+        "Tom Petty & The Heartbreakers",
+        "Bob Marley & The Wailers",
+        "Daryl Hall & John Oates",
+        "Dimitri Vegas & Like Mike",
+        "Florence + The Machine",
+        "Gladys Knight & The Pips",
+        "Sly & The Family Stone",
+        "Earth, Wind & Fire",
+        "Blood, Sweat & Tears",
+        "Crosby, Stills & Nash",
+        "Hootie & The Blowfish",
+        "Echo & The Bunnymen",
+        "Katrina & The Waves",
+        "Huey Lewis & The News",
+        "Major Lazer & DJ Snake",
+        "Macklemore & Ryan Lewis",
+        "Mackelmore & Ryan Lewis",
+        "Showtek & Justin Prime",
+        "Of Monsters and Men",
+        "Derek & The Dominos",
+        "Simon & Garfunkel",
+        "Kruder & Dorfmeister",
+        "Kool & The Gang",
+        "Mumford & Sons",
+        "Ike & Tina Turner",
+        "Tyler, The Creator",
+        "Portugal. The Man",
+        "Axwell & Ingrosso",
+        "DVBBS & Borgeous",
+        "Chaka Demus & Pliers",
+        "Angus & Julia Stone",
+        "Brooks & Dunn",
+        "Chase & Status",
+        "Tegan and Sara",
+        "Above & Beyond",
+        "Hall & Oates",
+        "Sam & Dave",
+        "Sonny & Cher",
+        "Tears for Fears",
+        "Guns N' Roses",
+        "Panic! At The Disco",
+        "Aly & AJ",
+        "AC/DC",
+        "W & W",
+        "W&W"
+    ]
+
+    private static let knownSoloTheArtists: Set<String> = [
+        "the weeknd", "the kid laroi", "the game", "the chainsmokers",
+        "the alchemist", "the neighborhood", "the neighbourhood", "the killers",
+        "the script", "the lumineers", "the 1975", "the verve", "the offspring",
+        "the cranberries", "the doors", "the beatles", "the rolling stones",
+        "the police", "the cure", "the smiths", "the xx", "the blaze",
+        "the prodigy", "the chemical brothers", "the notorious b.i.g."
+    ]
+
+    private static let invalidTokens: Set<String> = [
+        "und", "and", "feat", "ft", "feat.", "ft.", "featuring", "with",
+        "&", "+", ",", ";", "/", "•", "-", "–", "—", "x", "×", "unbekannter interpret"
+    ]
+
+    public static func sanitizeList(_ list: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",.;:•|#+-–—"))
+        for raw in list {
+            let cleaned = raw
+                .replacingOccurrences(of: "\u{00a0}", with: " ")
+                .trimmingCharacters(in: trimSet)
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            let lower = cleaned.lowercased()
+            guard !cleaned.isEmpty, !invalidTokens.contains(lower) else { continue }
+            if seen.insert(lower).inserted {
+                result.append(cleaned)
+            }
+        }
+        return result
+    }
+
+    public static func resolve(displayArtist: String, explicitArtists: [String]?) -> [String] {
+        if let explicit = explicitArtists {
+            let cleaned = sanitizeList(explicit)
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
+        return split(displayArtist)
+    }
+
+    public static func split(_ raw: String?) -> [String] {
+        guard let raw else { return [] }
+        var working = raw
+            .replacingOccurrences(of: "\u{00a0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !working.isEmpty else { return [] }
+
+        var protectedMap: [String] = []
+
+        // 1. Protect explicit band/duo names
+        for band in protectedArtistNames {
+            let escaped = NSRegularExpression.escapedPattern(for: band)
+            if let regex = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])", options: [.caseInsensitive]) {
+                let ns = working as NSString
+                let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
+                for m in matches.reversed() {
+                    let original = (working as NSString).substring(with: m.range)
+                    let token = "__PMART_\(protectedMap.count)__"
+                    protectedMap.append(original)
+                    working = (working as NSString).replacingCharacters(in: m.range, with: token)
+                }
+            }
+        }
+
+        let hadComma = working.contains(",")
+
+        // 2. Protect compact "X&Y" duos (e.g. W&W, M&M)
+        if let compactRe = try? NSRegularExpression(pattern: "\\b[A-Za-z0-9]{1,4}&[A-Za-z0-9]{1,4}\\b", options: []) {
+            let matches = compactRe.matches(in: working, range: NSRange(location: 0, length: (working as NSString).length))
+            for m in matches.reversed() {
+                let original = (working as NSString).substring(with: m.range)
+                let token = "__PMART_\(protectedMap.count)__"
+                protectedMap.append(original)
+                working = (working as NSString).replacingCharacters(in: m.range, with: token)
+            }
+        }
+
+        // 3. Protect standalone "Artist & The Group" only if not a comma list and right side isn't a known solo "The ..." artist
+        if !hadComma,
+           let ampTheRe = try? NSRegularExpression(pattern: "^([^,&]+)\\s+&\\s+(The\\s+.+)$", options: [.caseInsensitive]),
+           let match = ampTheRe.firstMatch(in: working, range: NSRange(location: 0, length: (working as NSString).length)),
+           match.numberOfRanges >= 3 {
+            let rightPart = (working as NSString).substring(with: match.range(at: 2))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if !knownSoloTheArtists.contains(rightPart) {
+                let token = "__PMART_\(protectedMap.count)__"
+                protectedMap.append(working)
+                working = token
+            }
+        }
+
+        // 4. Split by multi-artist delimiters
+        let splitPattern = #"\s*(?:\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\band\b|\bund\b|&|,|;|\+|\s\/\s|\sx\s|×|•)\s*"#
+        var pieces: [String]
+        if let splitRe = try? NSRegularExpression(pattern: splitPattern, options: [.caseInsensitive]) {
+            let ns = working as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            let matches = splitRe.matches(in: working, range: range)
+            var temp: [String] = []
+            var cursor = 0
+            for m in matches {
+                if m.range.location >= cursor {
+                    temp.append(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)))
+                }
+                cursor = m.range.location + m.range.length
+            }
+            if cursor <= ns.length {
+                temp.append(ns.substring(from: cursor))
+            }
+            pieces = temp
+        } else {
+            pieces = [working]
+        }
+
+        let restored = pieces.map { piece -> String in
+            var s = piece
+            for (idx, original) in protectedMap.enumerated() {
+                s = s.replacingOccurrences(of: "__PMART_\(idx)__", with: original)
+            }
+            return s
+        }
+
+        return sanitizeList(restored)
+    }
+}
+
 // MARK: - Unified App Track Model
 public struct Track: Identifiable, Codable, Equatable, Hashable {
     public let id: String
     public let title: String
     public let artist: String
+    public let artists: [String]?
     public let album: String?
     public let duration: String
     public let durationSeconds: Double
@@ -13,10 +198,15 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
     public let isExplicit: Bool
     public let sourceUrl: String?
 
+    public var resolvedArtists: [String] {
+        PortArtistParser.resolve(displayArtist: artist, explicitArtists: artists)
+    }
+
     public init(
         id: String,
         title: String,
         artist: String,
+        artists: [String]? = nil,
         album: String? = nil,
         duration: String = "0:00",
         durationSeconds: Double = 0,
@@ -28,6 +218,7 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         self.id = id
         self.title = title
         self.artist = artist
+        self.artists = artists
         self.album = album
         self.duration = duration
         self.durationSeconds = durationSeconds
@@ -40,7 +231,7 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
     public var cover: String? { coverUrl }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, name, artist, album, duration, durationSeconds
+        case id, title, name, artist, artists, album, duration, durationSeconds
         case duration_seconds, duration_secs, durationSecs
         case coverUrl = "cover_url"
         case coverUrlAlt = "coverUrl"
@@ -60,6 +251,7 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
             ?? (try? container.decode(String.self, forKey: .name))
             ?? "Unbekannter Titel"
         self.artist = (try? container.decode(String.self, forKey: .artist)) ?? "Unbekannter Interpret"
+        self.artists = try? container.decodeIfPresent([String].self, forKey: .artists)
         self.album = try? container.decodeIfPresent(String.self, forKey: .album)
 
         var durSec: Double = 0.0
@@ -145,6 +337,7 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         try container.encode(id, forKey: .id)
         try container.encode(title, forKey: .title)
         try container.encode(artist, forKey: .artist)
+        try container.encodeIfPresent(artists, forKey: .artists)
         try container.encodeIfPresent(album, forKey: .album)
         try container.encode(duration, forKey: .duration)
         try container.encode(durationSeconds, forKey: .durationSeconds)
@@ -160,6 +353,7 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
     public let id: String
     public let title: String
     public let artist: String
+    public let artists: [String]?
     public let album: String?
     public let duration: String?
     public let durationSeconds: Int?
@@ -170,7 +364,7 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
     public let isExplicit: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, name, artist, album, duration, durationSeconds
+        case id, title, name, artist, artists, album, duration, durationSeconds
         case duration_seconds, duration_secs, durationSecs
         case durationStr = "duration_str"
         case cover, coverUrl = "cover_url"
@@ -218,6 +412,7 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
             ?? (try? container.decode(String.self, forKey: .name))
             ?? "Unbekannter Titel"
         self.artist = (try? container.decode(String.self, forKey: .artist)) ?? "Unbekannter Interpret"
+        self.artists = try? container.decodeIfPresent([String].self, forKey: .artists)
         self.album = try? container.decodeIfPresent(String.self, forKey: .album)
 
         var sec: Int? = nil
@@ -290,6 +485,7 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         try container.encode(id, forKey: .id)
         try container.encode(title, forKey: .title)
         try container.encode(artist, forKey: .artist)
+        try container.encodeIfPresent(artists, forKey: .artists)
         try container.encodeIfPresent(album, forKey: .album)
         try container.encodeIfPresent(duration, forKey: .duration)
         try container.encodeIfPresent(durationSeconds, forKey: .durationSeconds)
@@ -305,6 +501,7 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
             id: id,
             title: title,
             artist: artist,
+            artists: artists,
             album: album,
             duration: duration ?? "0:00",
             durationSeconds: Double(durationSeconds ?? 0),
@@ -319,6 +516,7 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
     public let id: String
     public let title: String
     public let artist: String
+    public let artists: [String]?
     public let album: String?
     public let duration: String?
     public let durationSeconds: Int?
@@ -327,7 +525,7 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
     public let isExplicit: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, name, artist, album, duration, durationSeconds
+        case id, title, name, artist, artists, album, duration, durationSeconds
         case duration_seconds, duration_secs
         case cover, coverUrl = "cover_url"
         case rank
@@ -364,6 +562,7 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
             ?? (try? container.decode(String.self, forKey: .name))
             ?? "Unbekannter Titel"
         self.artist = (try? container.decode(String.self, forKey: .artist)) ?? "Unbekannter Interpret"
+        self.artists = try? container.decodeIfPresent([String].self, forKey: .artists)
         self.album = try? container.decodeIfPresent(String.self, forKey: .album)
 
         var sec: Int? = nil
@@ -407,6 +606,7 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         try container.encode(id, forKey: .id)
         try container.encode(title, forKey: .title)
         try container.encode(artist, forKey: .artist)
+        try container.encodeIfPresent(artists, forKey: .artists)
         try container.encodeIfPresent(album, forKey: .album)
         try container.encodeIfPresent(duration, forKey: .duration)
         try container.encodeIfPresent(durationSeconds, forKey: .durationSeconds)
@@ -420,6 +620,7 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
             id: id,
             title: title,
             artist: artist,
+            artists: artists,
             album: album,
             duration: duration ?? "0:00",
             durationSeconds: Double(durationSeconds ?? 0),
@@ -595,6 +796,7 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
     public let id: String
     public let title: String
     public let artist: String
+    public let artists: [String]?
     public let album: String?
     public let duration: String?
     public let durationSeconds: Double?
@@ -605,7 +807,7 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
     public let sourceUrl: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, artist, album, duration, durationSeconds
+        case id, title, artist, artists, album, duration, durationSeconds
         case duration_seconds, duration_secs
         case cover, isExplicit = "is_explicit", isExplicitAlt = "isExplicit", rank, trackNumber
         case sourceUrl, source_url
@@ -642,6 +844,7 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         id = try container.decode(String.self, forKey: .id)
         title = try container.decode(String.self, forKey: .title)
         artist = (try? container.decodeIfPresent(String.self, forKey: .artist)) ?? ""
+        artists = try? container.decodeIfPresent([String].self, forKey: .artists)
         album = try container.decodeIfPresent(String.self, forKey: .album)
         var durStr = try? container.decodeIfPresent(String.self, forKey: .duration)
 
@@ -689,6 +892,7 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         try container.encode(id, forKey: .id)
         try container.encode(title, forKey: .title)
         try container.encode(artist, forKey: .artist)
+        try container.encodeIfPresent(artists, forKey: .artists)
         try container.encodeIfPresent(album, forKey: .album)
         try container.encodeIfPresent(duration, forKey: .duration)
         try container.encodeIfPresent(durationSeconds, forKey: .durationSeconds)
@@ -711,6 +915,7 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
             id: id,
             title: title,
             artist: artist,
+            artists: artists,
             album: album ?? fallbackAlbum,
             duration: duration ?? "0:00",
             durationSeconds: calculatedSec,

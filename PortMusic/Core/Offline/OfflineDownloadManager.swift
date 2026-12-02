@@ -505,6 +505,7 @@ public final class OfflineDownloadManager: ObservableObject {
                 id: record.track.id,
                 title: record.track.title,
                 artist: record.track.artist,
+                artists: record.track.artists,
                 album: record.track.album,
                 duration: record.track.duration,
                 durationSeconds: record.track.durationSeconds,

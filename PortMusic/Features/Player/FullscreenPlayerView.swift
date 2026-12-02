@@ -965,9 +965,26 @@ public struct FullscreenPlayerView: View {
                     }
                 }
 
-                if let cur = player.currentTrack, !cur.isLive, !cur.artist.isEmpty, cur.artist.lowercased() != "unbekannter interpret" {
-                    Button(action: navigateToCurrentArtist) {
-                        Label("Zum Künstler", systemImage: "person.fill")
+                if let cur = player.currentTrack, !cur.isLive {
+                    let resolvedArtists = cur.resolvedArtists
+                    if resolvedArtists.count == 1, let singleArtist = resolvedArtists.first {
+                        Button(action: {
+                            navigateToArtist(singleArtist)
+                        }) {
+                            Label("Zum Künstler: \(singleArtist)", systemImage: "person.fill")
+                        }
+                    } else if resolvedArtists.count > 1 {
+                        Menu {
+                            ForEach(resolvedArtists, id: \.self) { artistName in
+                                Button(action: {
+                                    navigateToArtist(artistName)
+                                }) {
+                                    Label(artistName, systemImage: "person.fill")
+                                }
+                            }
+                        } label: {
+                            Label("Zum Künstler", systemImage: "person.2.fill")
+                        }
                     }
                 }
             } label: {
@@ -1408,9 +1425,9 @@ public struct FullscreenPlayerView: View {
         }
     }
 
-    private func navigateToCurrentArtist() {
+    private func navigateToArtist(_ artistName: String) {
         guard let cur = player.currentTrack, !cur.isLive else { return }
-        let name = cur.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.lowercased() != "unbekannter interpret" else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         onClose()

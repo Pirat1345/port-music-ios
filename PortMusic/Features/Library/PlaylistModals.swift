@@ -529,6 +529,13 @@ public struct ImportPlaylistSheet: View {
 }
 
 // MARK: - Add Track To Playlist Dialog ("Zu Playlist hinzufügen")
+private struct AddToPlaylistScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 public struct AddToPlaylistSheet: View {
     public let track: Track
     public let serverURL: String
@@ -543,6 +550,9 @@ public struct AddToPlaylistSheet: View {
     @State private var newPlaylistTitle: String = ""
     @State private var isCreatingAndAdding: Bool = false
     @State private var errorText: String? = nil
+    @State private var searchQuery: String = ""
+    @State private var showSearchBar: Bool = false
+    @FocusState private var searchFocused: Bool
 
     public init(track: Track, serverURL: String, excludedPlaylistId: String? = nil) {
         self.track = track
@@ -552,6 +562,12 @@ public struct AddToPlaylistSheet: View {
 
     private var isBusy: Bool {
         addingPlaylistId != nil || isCreatingAndAdding
+    }
+
+    private var filteredPlaylists: [DiscoveryPlaylist] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return playlists }
+        return playlists.filter { $0.title.lowercased().contains(q) }
     }
 
     public var body: some View {
@@ -689,63 +705,54 @@ public struct AddToPlaylistSheet: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 14)
                     } else {
-                        ScrollView(.vertical, showsIndicators: false) {
-                            VStack(spacing: 6) {
-                                ForEach(playlists) { pl in
-                                    Button(action: {
-                                        Task { await addToExisting(pl) }
-                                    }) {
-                                        HStack(spacing: 11) {
-                                            let covUrl = resolveCoverURL(pl.cover, serverURL: serverURL)
-                                            PortCachedAsyncImage(url: covUrl) { img in
-                                                img.resizable().aspectRatio(contentMode: .fill)
-                                            } placeholder: {
-                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .fill(Color.white.opacity(0.10))
-                                                    .overlay(
-                                                        Image(systemName: "music.note.list")
-                                                            .font(.system(size: 14))
-                                                            .foregroundColor(Color.white.opacity(0.45))
-                                                    )
-                                            }
-                                            .frame(width: 38, height: 38)
-                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        if showSearchBar || !searchQuery.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundColor(Color.white.opacity(0.48))
 
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(pl.title)
-                                                    .font(.system(size: 14.5, weight: .semibold))
-                                                    .foregroundColor(.white)
-                                                    .lineLimit(1)
-                                                if let count = pl.nbTracks {
-                                                    Text("\(count) Titel")
-                                                        .font(.system(size: 12))
-                                                        .foregroundColor(Color.white.opacity(0.55))
-                                                }
-                                            }
+                                TextField("In Playlists suchen...", text: $searchQuery)
+                                    .font(.system(size: 14.5))
+                                    .foregroundColor(.white)
+                                    .autocorrectionDisabled()
+                                    .focused($searchFocused)
 
-                                            Spacer()
-
-                                            if addingPlaylistId == pl.id {
-                                                ProgressView()
-                                                    .tint(.white)
-                                                    .scaleEffect(0.8)
-                                            } else {
-                                                Image(systemName: "plus.circle")
-                                                    .font(.system(size: 17))
-                                                    .foregroundColor(Color.white.opacity(0.65))
-                                            }
+                                Button(action: {
+                                    if !searchQuery.isEmpty {
+                                        searchQuery = ""
+                                    } else {
+                                        searchFocused = false
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                            showSearchBar = false
                                         }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                        .background(Color.white.opacity(0.06))
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     }
-                                    .buttonStyle(PlainButtonStyle())
-                                    .disabled(isBusy)
+                                }) {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundColor(Color.white.opacity(0.45))
                                 }
+                                .buttonStyle(PlainButtonStyle())
                             }
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(Color.white.opacity(0.11))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color.white.opacity(0.10), lineWidth: 0.6)
+                            )
+                            .transition(.move(edge: .top).combined(with: .opacity))
                         }
-                        .frame(maxHeight: 240)
+
+                        if filteredPlaylists.isEmpty {
+                            Text("Keine passenden Playlists gefunden.")
+                                .font(.system(size: 13))
+                                .foregroundColor(Color.white.opacity(0.55))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 14)
+                        } else {
+                            playlistScrollView
+                        }
                     }
                 }
 
@@ -771,6 +778,94 @@ public struct AddToPlaylistSheet: View {
         }
         .task {
             await loadPlaylists()
+        }
+    }
+
+    @ViewBuilder
+    private var playlistScrollView: some View {
+        let baseScroll = ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 6) {
+                GeometryReader { geo in
+                    Color.clear
+                        .preference(
+                            key: AddToPlaylistScrollOffsetKey.self,
+                            value: geo.frame(in: .named("addToPlaylistScroll")).minY
+                        )
+                }
+                .frame(height: 0)
+
+                ForEach(filteredPlaylists) { pl in
+                    Button(action: {
+                        Task { await addToExisting(pl) }
+                    }) {
+                        HStack(spacing: 11) {
+                            let covUrl = resolveCoverURL(pl.cover, serverURL: serverURL)
+                            PortCachedAsyncImage(url: covUrl) { img in
+                                img.resizable().aspectRatio(contentMode: .fill)
+                            } placeholder: {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.white.opacity(0.10))
+                                    .overlay(
+                                        Image(systemName: "music.note.list")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(Color.white.opacity(0.45))
+                                    )
+                            }
+                            .frame(width: 38, height: 38)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(pl.title)
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                if let count = pl.nbTracks {
+                                    Text("\(count) Titel")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(Color.white.opacity(0.55))
+                                }
+                            }
+
+                            Spacer()
+
+                            if addingPlaylistId == pl.id {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "plus.circle")
+                                    .font(.system(size: 17))
+                                    .foregroundColor(Color.white.opacity(0.65))
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.06))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .disabled(isBusy)
+                }
+            }
+        }
+        .coordinateSpace(name: "addToPlaylistScroll")
+        .onPreferenceChange(AddToPlaylistScrollOffsetKey.self) { minY in
+            if !showSearchBar && minY > 26 {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    showSearchBar = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    searchFocused = true
+                }
+            }
+        }
+        .frame(maxHeight: 240)
+
+        if #available(iOS 16.4, *) {
+            baseScroll.scrollBounceBehavior(.always)
+        } else {
+            baseScroll
         }
     }
 

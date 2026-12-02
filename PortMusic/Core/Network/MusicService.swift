@@ -2794,6 +2794,7 @@ public final class MusicService {
             "id": track.id,
             "title": track.title,
             "artist": track.artist,
+            "artists": track.resolvedArtists,
             "album": track.album ?? "",
             "duration": durSec,
             "cover_url": track.coverUrl ?? "",
