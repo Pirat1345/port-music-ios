@@ -525,10 +525,10 @@ public struct PlaylistDetailView: View {
                             isDownloaded: offlineManager.isDownloaded(trackId: track.id),
                             showCover: true,
                             showTrackNumber: false,
-                            excludedPlaylistId: playlistId,
                             onRemoveFromPlaylist: canRemoveTracks ? {
                                 removeTrack(track)
-                            } : nil
+                            } : nil,
+                            excludedPlaylistId: playlistId
                         )
                     }
                 }
