@@ -4,6 +4,7 @@ import SwiftUI
 public struct PlayerBarView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
+    @AppStorage("now_playing_bar_show_artist") private var showArtistUnderTitle: Bool = true
     public let serverURL: String
     public let isInline: Bool
     public let compactHeight: Bool
@@ -398,14 +399,9 @@ public struct PlayerBarView: View {
                 let displayArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Unbekannter Interpret" : track.artist
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(displayTitle)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-
-                    HStack(spacing: 4) {
-                        if track.isLive {
-                            HStack(spacing: 4) {
+                    HStack(spacing: 5) {
+                        if !showArtistUnderTitle {
+                            if track.isLive {
                                 Circle()
                                     .fill(Color(hex: "#ff3b30"))
                                     .frame(width: 6, height: 6)
@@ -413,17 +409,42 @@ public struct PlayerBarView: View {
                                     .font(.system(size: 10, weight: .heavy, design: .rounded))
                                     .tracking(0.8)
                                     .foregroundColor(Color(hex: "#ff453a"))
+                            } else if isOfflineTrack {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(Color(hex: "#10b981"))
                             }
-                        } else if isOfflineTrack {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 10.5))
-                                .foregroundColor(Color(hex: "#10b981"))
                         }
 
-                        Text(track.isLive && displayArtist == "Radio" ? "Live-Übertragung" : displayArtist)
-                            .font(.system(size: 11.5, weight: .regular))
-                            .foregroundColor(Color.white.opacity(0.65))
+                        Text(displayTitle)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
                             .lineLimit(1)
+                    }
+
+                    if showArtistUnderTitle {
+                        HStack(spacing: 4) {
+                            if track.isLive {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(Color(hex: "#ff3b30"))
+                                        .frame(width: 6, height: 6)
+                                    Text("LIVE")
+                                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                                        .tracking(0.8)
+                                        .foregroundColor(Color(hex: "#ff453a"))
+                                }
+                            } else if isOfflineTrack {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(Color(hex: "#10b981"))
+                            }
+
+                            Text(track.isLive && displayArtist == "Radio" ? "Live-Übertragung" : displayArtist)
+                                .font(.system(size: 11.5, weight: .regular))
+                                .foregroundColor(Color.white.opacity(0.65))
+                                .lineLimit(1)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

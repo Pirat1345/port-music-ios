@@ -474,6 +474,7 @@ public struct DesktopLiquidPlayerBar: View {
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var favoritesManager = FavoritesManager.shared
     @ObservedObject private var volumeManager = SystemVolumeManager.shared
+    @AppStorage("now_playing_bar_show_artist") private var showArtistUnderTitle: Bool = true
 
     @State private var volume: Float = 0.7
 
@@ -511,10 +512,12 @@ public struct DesktopLiquidPlayerBar: View {
                                     .foregroundColor(.white)
                                     .lineLimit(1)
 
-                                Text(track.artist)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(Color.white.opacity(0.65))
-                                    .lineLimit(1)
+                                if showArtistUnderTitle {
+                                    Text(track.artist)
+                                        .font(.system(size: 12))
+                                        .foregroundColor(Color.white.opacity(0.65))
+                                        .lineLimit(1)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }

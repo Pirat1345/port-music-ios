@@ -396,6 +396,7 @@ public struct SettingsEqualizerView: View {
 // MARK: - 4. Player-Layout
 public struct SettingsPlayerLayoutView: View {
     @AppStorage("port_music_player_design") private var playerDesign: String = "standard"
+    @AppStorage("now_playing_bar_show_artist") private var showArtistInNowPlayingBar: Bool = true
 
     public init() {}
 
@@ -412,6 +413,15 @@ public struct SettingsPlayerLayoutView: View {
                     title: "Cover-Fokus",
                     subtitle: "Vergrößerte Artwork-Darstellung im Apple-Music-Stil"
                 )
+            }
+            .listRowBackground(Color(white: 0.11))
+
+            Section(
+                header: Text("Now-Playing-Leiste"),
+                footer: Text("Zeigt in der schwebenden Minibar (und auf dem iPad im unteren Player) den Künstlernamen unter dem Songtitel an.")
+            ) {
+                Toggle("Interpret unter dem Titel", isOn: $showArtistInNowPlayingBar)
+                    .tint(Color(hex: "#30d158"))
             }
             .listRowBackground(Color(white: 0.11))
         }

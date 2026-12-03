@@ -98,11 +98,15 @@ public struct MainTabView: View {
     // Persistent Navbar Variants & Settings (NavbarSettings.m)
     @AppStorage("navbar_icons_only") private var iconsOnly: Bool = false
     @AppStorage("navbar_scroll_minimize") private var scrollMinimizeEnabled: Bool = true
+    @AppStorage("navbar_compact_width") private var compactBarWidth: Bool = false
+    @AppStorage("navbar_separate_last_tab") private var separateLastTab: Bool = false
+    @AppStorage("now_playing_bar_show_artist") private var showArtistInNowPlayingBar: Bool = true
     @AppStorage("navbar_custom_tabs") private var customTabsRaw: String = "home,library,radio,search"
     @State private var isMinimized: Bool = false
     @State private var showNavbarSettings: Bool = false
     private let scrollDragTracker = ScrollDragTracker()
     @Namespace private var bottomGlassNamespace
+    @Namespace private var customTabBarNamespace
 
     private var currentTabsList: [LiquidTabID] {
         let rawIds = customTabsRaw.split(separator: ",").map(String.init)
@@ -235,6 +239,12 @@ public struct MainTabView: View {
                     .background(Color.black.ignoresSafeArea())
                 } else {
                     // ── Kompakte Ansicht (iPhone & kleines iPad-Fenster / Split View) ──
+                    let useCustomFloatingTabBar = expectsBottomTabBar
+                        && !isDesktopSidebarMode
+                        && !effectiveIsMinimized
+                        && !showFullscreenPlayer
+                        && (compactBarWidth || separateLastTab)
+
                     TabView(selection: $activeLiquidTab) {
                         ForEach(currentTabsList) { tab in
                             tabContent(for: tab, isDesktopMode: false)
@@ -246,14 +256,14 @@ public struct MainTabView: View {
                                     }
                                 }
                                 .tag(tab)
-                                .toolbar((effectiveIsMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
+                                .toolbar((effectiveIsMinimized || showFullscreenPlayer || useCustomFloatingTabBar) ? .hidden : .visible, for: .tabBar)
                         }
                     }
-                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)")
-                    .toolbar((effectiveIsMinimized || showFullscreenPlayer) ? .hidden : .visible, for: .tabBar)
+                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useCustomFloatingTabBar)")
+                    .toolbar((effectiveIsMinimized || showFullscreenPlayer || useCustomFloatingTabBar) ? .hidden : .visible, for: .tabBar)
                     .background(
                         TabBarLongPressModifier(
-                            tabsKey: "\(customTabsRaw)_\(iconsOnly)",
+                            tabsKey: "\(customTabsRaw)_\(iconsOnly)_\(useCustomFloatingTabBar)",
                             isSheetPresented: showNavbarSettings,
                             onTabBarMetricsMeasured: { metrics in
                                 measuredTabBarMetrics = metrics
@@ -263,7 +273,7 @@ public struct MainTabView: View {
                                 showNavbarSettings = true
                             }
                         )
-                        .id("tabbar_long_press_\(customTabsRaw)_\(iconsOnly)")
+                        .id("tabbar_long_press_\(customTabsRaw)_\(iconsOnly)_\(useCustomFloatingTabBar)")
                     )
                     // Detektiert vertikale Scroll-Bewegungen ohne Redraw-Spam und ohne TabView-Layout-Bremse
                     .simultaneousGesture(
@@ -295,6 +305,30 @@ public struct MainTabView: View {
                             }
                     )
 
+                    // ── Eigene Liquid-Glass-Tab-Leiste (Kompakt-Breite & Abgetrennte Bubble am Ende der Sortierliste) ──
+                    let customTabBottomInset: CGFloat = isPhoneLandscape
+                        ? 10
+                        : max(12, safeBottom > 0 ? safeBottom - 10 : 12)
+                    let customTabBarHeight: CGFloat = isPhoneLandscape ? 50 : 58
+                    let customTabBottomPadding = max(0, customTabBottomInset - safeBottom)
+                    let customTabSafeAreaOverlapY = max(0, safeBottom - customTabBottomInset)
+                    if useCustomFloatingTabBar {
+                        customFloatingBottomTabBar(
+                            height: customTabBarHeight,
+                            isPhoneLandscape: isPhoneLandscape,
+                            landscapeSideInsets: landscapeSideInsets,
+                            isPad: isPad
+                        )
+                        .padding(.bottom, customTabBottomPadding)
+                        .offset(y: customTabSafeAreaOverlapY)
+                        .opacity(isKeyboardVisible ? 0.0 : 1.0)
+                        .allowsHitTesting(!isKeyboardVisible)
+                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: compactBarWidth)
+                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: separateLastTab)
+                        .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
+                        .zIndex(45)
+                    }
+
                     // ── Dynamische Steuerelement-Leiste (Organischer, fließender Übergang zwischen Vollmodus & Minimiertem Modus) ──
                     if effectiveIsMinimized || player.currentTrack != nil {
                         let targetMinimizedBottomFromScreen: CGFloat = isPhoneLandscape
@@ -302,11 +336,13 @@ public struct MainTabView: View {
                             : (measuredTabBarMetrics.bottomFromBottom > 8
                                 ? measuredTabBarMetrics.bottomFromBottom
                                 : (safeBottom > 0 ? max(12, safeBottom - 12) : 12))
-                        let targetExpandedBottomFromScreen = resolvedCompactMiniPlayerBottomFromScreen(
-                            safeBottom: safeBottom,
-                            isPad: isPad,
-                            expectsBottomTabBar: expectsBottomTabBar
-                        )
+                        let targetExpandedBottomFromScreen = useCustomFloatingTabBar
+                            ? (customTabBottomInset + customTabBarHeight + 8)
+                            : resolvedCompactMiniPlayerBottomFromScreen(
+                                safeBottom: safeBottom,
+                                isPad: isPad,
+                                expectsBottomTabBar: expectsBottomTabBar
+                            )
                         let targetBottomFromScreen = effectiveIsMinimized
                             ? targetMinimizedBottomFromScreen
                             : targetExpandedBottomFromScreen
@@ -511,6 +547,9 @@ public struct MainTabView: View {
             NavbarSettingsSheet(
                 iconsOnly: $iconsOnly,
                 scrollMinimize: $scrollMinimizeEnabled,
+                compactWidth: $compactBarWidth,
+                separateLastTab: $separateLastTab,
+                showArtistInBar: $showArtistInNowPlayingBar,
                 customTabsRaw: $customTabsRaw
             )
         }
@@ -569,6 +608,146 @@ public struct MainTabView: View {
             isKeyboardVisible = false
         }
         .fullScreenCover(isPresented: .constant(false)) { EmptyView() }
+    }
+
+    @ViewBuilder
+    private func customFloatingBottomTabBar(
+        height: CGFloat,
+        isPhoneLandscape: Bool,
+        landscapeSideInsets: (leading: CGFloat, trailing: CGFloat),
+        isPad: Bool
+    ) -> some View {
+        let tabs = currentTabsList
+        let hasDetached = separateLastTab && tabs.count >= 2
+        let pillTabs: [LiquidTabID] = hasDetached ? Array(tabs.dropLast()) : tabs
+        let detachedTab: LiquidTabID? = hasDetached ? tabs.last : nil
+        let sideInset: CGFloat = isPhoneLandscape ? 14 : 16
+
+        HStack(spacing: 0) {
+            if compactBarWidth && detachedTab == nil {
+                Spacer(minLength: 0)
+            }
+
+            PortBottomGlassContainer(spacing: isPhoneLandscape ? 8 : 10, glassMergeSpacing: 6) {
+                HStack(spacing: isPhoneLandscape ? 2 : 4) {
+                    ForEach(pillTabs) { tab in
+                        let isSelected = (activeLiquidTab == tab)
+                        Button {
+                            if isSelected {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                popTabToRoot(tab)
+                            } else {
+                                selectLiquidTab(tab)
+                            }
+                        } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: tab.iconName(isSelected: isSelected))
+                                    .font(.system(size: iconsOnly ? 20 : 18, weight: isSelected ? .bold : .semibold))
+                                if !iconsOnly {
+                                    Text(tab.title)
+                                        .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                            }
+                            .foregroundColor(isSelected ? .white : Color.white.opacity(0.68))
+                            .padding(.horizontal, compactBarWidth ? (iconsOnly ? 16 : 14) : 6)
+                            .frame(minWidth: compactBarWidth ? (iconsOnly ? 52 : 66) : nil, maxWidth: compactBarWidth ? nil : .infinity)
+                            .frame(height: height - 8)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.16))
+                                        .matchedGeometryEffect(id: "custom_tab_pill", in: customTabBarNamespace)
+                                }
+                            }
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 4)
+                .frame(maxWidth: compactBarWidth ? nil : .infinity)
+                .frame(height: height)
+                .portLiquidGlassCapsule(interactive: true)
+                .portGlassEffectID("custom_bottom_tab_pill", in: bottomGlassNamespace)
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.45)
+                        .onEnded { _ in
+                            let generator = UIImpactFeedbackGenerator(style: .medium)
+                            generator.impactOccurred()
+                            isOrderOnlyNavbarSheet = isPad
+                            showNavbarSettings = true
+                        }
+                )
+                .contextMenu {
+                    Button(action: {
+                        isOrderOnlyNavbarSheet = isPad
+                        showNavbarSettings = true
+                    }) {
+                        Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
+                    }
+                    Button(action: { showUserProfileSheet = true }) {
+                        Label("Benutzerprofil", systemImage: "person.crop.circle")
+                    }
+                }
+
+                if compactBarWidth && detachedTab != nil {
+                    Spacer(minLength: 8)
+                }
+
+                if let dTab = detachedTab {
+                    let isDetachedSelected = (activeLiquidTab == dTab)
+                    Button {
+                        if isDetachedSelected {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            popTabToRoot(dTab)
+                        } else {
+                            selectLiquidTab(dTab)
+                        }
+                    } label: {
+                        Image(systemName: dTab.iconName(isSelected: isDetachedSelected))
+                            .font(.system(size: height < 54 ? 18 : 20, weight: isDetachedSelected ? .bold : .semibold))
+                            .foregroundColor(isDetachedSelected ? .white : Color.white.opacity(0.82))
+                            .frame(width: height, height: height)
+                            .background {
+                                if isDetachedSelected {
+                                    Circle()
+                                        .fill(Color.white.opacity(0.16))
+                                        .padding(4)
+                                }
+                            }
+                            .contentShape(Circle())
+                            .portLiquidGlassCircle(interactive: true)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .portGlassEffectID("custom_bottom_detached_bubble", in: bottomGlassNamespace)
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.45)
+                            .onEnded { _ in
+                                let generator = UIImpactFeedbackGenerator(style: .medium)
+                                generator.impactOccurred()
+                                isOrderOnlyNavbarSheet = isPad
+                                showNavbarSettings = true
+                            }
+                    )
+                    .contextMenu {
+                        Button(action: {
+                            isOrderOnlyNavbarSheet = isPad
+                            showNavbarSettings = true
+                        }) {
+                            Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                }
+            }
+
+            if compactBarWidth && detachedTab == nil {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: isPhoneLandscape ? 500 : (isPad ? 620 : .infinity))
+        .padding(.leading, max(sideInset, landscapeSideInsets.leading))
+        .padding(.trailing, max(sideInset, landscapeSideInsets.trailing))
     }
 
     // MARK: - Dynamischer vertikaler Abstand ab Bildschirmunterkante für den schwebenden MiniPlayer
@@ -1004,6 +1183,9 @@ private struct SearchApartCircle: View {
 struct NavbarSettingsSheet: View {
     @Binding var iconsOnly: Bool
     @Binding var scrollMinimize: Bool
+    @Binding var compactWidth: Bool
+    @Binding var separateLastTab: Bool
+    @Binding var showArtistInBar: Bool
     @Binding var customTabsRaw: String
     @ObservedObject private var windowLayout = PortWindowLayoutState.shared
     @Environment(\.dismiss) private var dismiss
@@ -1011,6 +1193,9 @@ struct NavbarSettingsSheet: View {
     // Lokaler Zustand: Änderungen werden erst beim Schließen des Menüs ("Fertig") übernommen
     @State private var localIconsOnly: Bool = false
     @State private var localScrollMinimize: Bool = false
+    @State private var localCompactWidth: Bool = false
+    @State private var localSeparateLastTab: Bool = false
+    @State private var localShowArtistInBar: Bool = true
     @State private var localTabs: [LiquidTabID] = []
     @State private var editMode: EditMode = .inactive
     @State private var reorderRefreshToken: Int = 0
@@ -1044,6 +1229,15 @@ struct NavbarSettingsSheet: View {
         }
         if scrollMinimize != localScrollMinimize {
             scrollMinimize = localScrollMinimize
+        }
+        if compactWidth != localCompactWidth {
+            compactWidth = localCompactWidth
+        }
+        if separateLastTab != localSeparateLastTab {
+            separateLastTab = localSeparateLastTab
+        }
+        if showArtistInBar != localShowArtistInBar {
+            showArtistInBar = localShowArtistInBar
         }
     }
 
@@ -1082,20 +1276,34 @@ struct NavbarSettingsSheet: View {
         NavigationStack {
             List {
                 if !isOrderOnly {
-                    Section(header: Text("Handy- & Kompakt-Leiste").foregroundColor(.white.opacity(0.60))) {
+                    Section(
+                        header: Text("Handy- & Kompakt-Leiste").foregroundColor(.white.opacity(0.60)),
+                        footer: Text("Kompakte Breite passt die Kapsel eng an die aktiven Tabs an. Beim Abtrennen wandert der letzte Tab aus deiner Sortierliste (z. B. Suche) in eine eigene runde Glass-Bubble rechts.")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color.white.opacity(0.50))
+                    ) {
                         Toggle("Nur Icons anzeigen (ohne Text)", isOn: $localIconsOnly)
+                            .tint(Color(hex: "#30d158"))
+
+                        Toggle("Leiste an Tab-Anzahl anpassen", isOn: $localCompactWidth)
+                            .tint(Color(hex: "#30d158"))
+
+                        Toggle("Letzten Tab als runde Bubble abtrennen", isOn: $localSeparateLastTab)
                             .tint(Color(hex: "#30d158"))
 
                         Toggle("Beim Scrollen minimieren", isOn: $localScrollMinimize)
                             .tint(Color(hex: "#30d158"))
                     }
 
-                    Section {
-                        Text("Schrumpft die untere Leiste im Handy-/Kompakt-Format beim Scrollen nach unten in zwei Kreise und dockt die Minibar direkt dazwischen ein.")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color.white.opacity(0.50))
+                    Section(header: Text("Now-Playing-Leiste").foregroundColor(.white.opacity(0.60))) {
+                        Toggle("Interpret unter dem Titel", isOn: $localShowArtistInBar)
+                            .tint(Color(hex: "#30d158"))
                     }
-                    .listRowBackground(Color.clear)
+                } else {
+                    Section(header: Text("Now-Playing-Leiste").foregroundColor(.white.opacity(0.60))) {
+                        Toggle("Interpret unter dem Titel", isOn: $localShowArtistInBar)
+                            .tint(Color(hex: "#30d158"))
+                    }
                 }
 
                 Section(
@@ -1233,6 +1441,9 @@ struct NavbarSettingsSheet: View {
             .onAppear {
                 localIconsOnly = iconsOnly
                 localScrollMinimize = scrollMinimize
+                localCompactWidth = compactWidth
+                localSeparateLastTab = separateLastTab
+                localShowArtistInBar = showArtistInBar
                 editMode = isOrderOnly ? .active : .inactive
                 let rawIds = customTabsRaw.split(separator: ",").map(String.init)
                 let parsed = rawIds.compactMap { id -> LiquidTabID? in

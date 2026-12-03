@@ -16,6 +16,9 @@ public struct SettingsMainView: View {
     @AppStorage("ui_keep_screen_awake") private var keepScreenAwake: Bool = false
     @AppStorage("navbar_icons_only") private var iconsOnly: Bool = false
     @AppStorage("navbar_scroll_minimize") private var scrollMinimize: Bool = true
+    @AppStorage("navbar_compact_width") private var compactBarWidth: Bool = false
+    @AppStorage("navbar_separate_last_tab") private var separateLastTab: Bool = false
+    @AppStorage("now_playing_bar_show_artist") private var showArtistInNowPlayingBar: Bool = true
     @AppStorage("navbar_custom_tabs") private var customTabsRaw: String = "home,library,radio,search"
 
     @State private var searchQuery: String = ""
@@ -340,11 +343,11 @@ public struct SettingsMainView: View {
                 }
 
                 // 4b. Handy- & Kompakt-Leiste (nur im Handy-Format bzw. kleinen iPad-Fenster sichtbar, reagiert live)
-                let showCompactOptions = !windowLayout.isDesktopSidebarMode && matches("icon", "text", "scroll", "minimieren", "leiste", "kompakt", "handy")
+                let showCompactOptions = !windowLayout.isDesktopSidebarMode && matches("icon", "text", "scroll", "minimieren", "leiste", "kompakt", "handy", "breite", "bubble", "trennen", "interpret")
                 if showCompactOptions {
                     Section(
                         header: Text("Handy- & Kompakt-Leiste"),
-                        footer: Text("Gilt für das iPhone und schmale iPad-Fenster. Im iPad-Vollbild wird stattdessen die Seitenleiste angezeigt.")
+                        footer: Text("Gilt für das iPhone und schmale iPad-Fenster. Mit „Leiste an Tab-Anzahl anpassen“ wächst die Kapsel nur mit deinen Tabs mit; „Letzten Tab als runde Bubble abtrennen“ löst z. B. die Suche als Kreis rechts heraus.")
                     ) {
                         Toggle(isOn: $iconsOnly) {
                             HStack(spacing: 12) {
@@ -355,10 +358,37 @@ public struct SettingsMainView: View {
                         }
                         .tint(Color(hex: "#30d158"))
 
+                        Toggle(isOn: $compactBarWidth) {
+                            HStack(spacing: 12) {
+                                appleIcon("arrow.left.and.right.square", color: Color(hex: "#0a84ff"))
+                                Text("Leiste an Tab-Anzahl anpassen")
+                                    .foregroundColor(.white)
+                            }
+                        }
+                        .tint(Color(hex: "#30d158"))
+
+                        Toggle(isOn: $separateLastTab) {
+                            HStack(spacing: 12) {
+                                appleIcon("circle.dotted.circle", color: Color(hex: "#bf5af2"))
+                                Text("Letzten Tab als runde Bubble abtrennen")
+                                    .foregroundColor(.white)
+                            }
+                        }
+                        .tint(Color(hex: "#30d158"))
+
                         Toggle(isOn: $scrollMinimize) {
                             HStack(spacing: 12) {
                                 appleIcon("arrow.up.and.down", color: Color(hex: "#30d158"))
                                 Text("Beim Scrollen minimieren")
+                                    .foregroundColor(.white)
+                            }
+                        }
+                        .tint(Color(hex: "#30d158"))
+
+                        Toggle(isOn: $showArtistInNowPlayingBar) {
+                            HStack(spacing: 12) {
+                                appleIcon("music.note.list", color: Color(hex: "#ff9f0a"))
+                                Text("Interpret in Now-Playing-Leiste")
                                     .foregroundColor(.white)
                             }
                         }
@@ -407,6 +437,9 @@ public struct SettingsMainView: View {
                 NavbarSettingsSheet(
                     iconsOnly: $iconsOnly,
                     scrollMinimize: $scrollMinimize,
+                    compactWidth: $compactBarWidth,
+                    separateLastTab: $separateLastTab,
+                    showArtistInBar: $showArtistInNowPlayingBar,
                     customTabsRaw: $customTabsRaw
                 )
             }
