@@ -937,6 +937,7 @@ public struct SearchView: View {
 
                 Button(action: {
                     player.play(track: topTrack, from: tracks, serverURL: serverURL)
+                    player.seedRecommendationsAfterCurrentTrack(topTrack, serverURL: serverURL)
                 }) {
                     HStack(spacing: 16) {
                         let resolved = resolveCoverURL(topTrack.coverUrl, serverURL: serverURL)
@@ -1004,6 +1005,7 @@ public struct SearchView: View {
         let isCurrent = player.currentTrack?.id == track.id
         return Button(action: {
             player.play(track: track, from: fullQueue, serverURL: serverURL)
+            player.seedRecommendationsAfterCurrentTrack(track, serverURL: serverURL)
         }) {
             HStack(spacing: 12) {
                 let resolved = resolveCoverURL(track.coverUrl, serverURL: serverURL)

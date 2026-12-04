@@ -2293,6 +2293,11 @@ public final class MusicService {
             }
         }
 
+        var seedIdsList: [String] = []
+        if !trackId.isEmpty {
+            seedIdsList.append(trackId)
+        }
+
         var excludeIdsList = excludeIds
         if !trackId.isEmpty && !excludeIdsList.contains(trackId) {
             excludeIdsList.insert(trackId, at: 0)
@@ -2301,8 +2306,10 @@ public final class MusicService {
         let body: [String: Any] = [
             "artists": artistsList,
             "seed_tracks": seedTracksList,
+            "seed_ids": seedIdsList,
             "exclude_ids": excludeIdsList,
-            "limit": 15
+            "limit": 15,
+            "external_recommendations": true
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 

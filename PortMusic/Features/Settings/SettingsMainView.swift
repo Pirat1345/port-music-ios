@@ -235,7 +235,7 @@ public struct SettingsMainView: View {
                 }
 
                 // 3. Audio & Wiedergabe
-                let showPlayback = matches("wiedergabe", "autoplay", "audio", "überspringen", "defekte")
+                let showPlayback = matches("wiedergabe", "autoplay", "audio", "überspringen", "defekte", "externe", "next", "recommendations", "empfehlungen")
                 let showEqualizer = matches("equalizer", "klang", "normalisierung", "lautstärke")
 
                 if showPlayback || showEqualizer {

@@ -637,13 +637,21 @@ public final class AudioPlayerManager: ObservableObject {
         armSkipTimeoutIfNeeded(for: track, item: playerItem)
     }
 
-    /// Lädt für einen auf der Startseite gestarteten Song im Hintergrund frische, thematisch
+    private var isExternalNextSongRecommendationsEnabled: Bool {
+        if UserDefaults.standard.object(forKey: "external_next_song_recommendations") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "external_next_song_recommendations")
+    }
+
+    /// Lädt für einen gestarteten Song im Hintergrund frische, thematisch
     /// passende Online-Empfehlungen und fügt sie direkt nach dem aktuellen Track ein,
     /// statt auf eine statische Favoriten-Reihenfolge zurückzufallen.
     public func seedRecommendationsAfterCurrentTrack(_ seedTrack: Track, serverURL: String? = nil) {
         let effectiveURL = serverURL ?? currentServerURL ?? SessionManager.shared.serverURL ?? ""
         guard !effectiveURL.isEmpty,
               !seedTrack.isLive,
+              isExternalNextSongRecommendationsEnabled,
               SessionManager.shared.allowsOnlineRequests else {
             return
         }
@@ -916,7 +924,7 @@ public final class AudioPlayerManager: ObservableObject {
             let excludeList = Array(snapshotQueue.suffix(15).map(\.id))
 
             // 1. Höchste Priorität: Ähnliche Titel / Discovery Recommendations zur beendeten Playlist/Track
-            if let cur = seedTrack {
+            if self.isExternalNextSongRecommendationsEnabled, let cur = seedTrack {
                 let recs = await MusicService.shared.fetchRecommendations(
                     trackId: cur.id,
                     artist: cur.artist,

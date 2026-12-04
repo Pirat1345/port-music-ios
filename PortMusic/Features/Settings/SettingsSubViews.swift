@@ -319,6 +319,7 @@ public struct SettingsNetworkDataView: View {
 // MARK: - 2b. Wiedergabe (Reines Wiedergabeverhalten ohne doppelte Netzwerk- oder Qualitätsoptionen)
 public struct SettingsPlaybackView: View {
     @AppStorage("playback_autoplay_enabled") private var autoplayEnabled: Bool = true
+    @AppStorage("external_next_song_recommendations") private var externalRecommendationsEnabled: Bool = true
     @AppStorage("playback_skip_timeout") private var skipTimeout: Int = 10
 
     private let skipOptions: [(value: Int, label: String)] = [
@@ -331,9 +332,12 @@ public struct SettingsPlaybackView: View {
         List {
             Section(
                 header: Text("Wiedergabeverhalten"),
-                footer: Text("Autoplay spielt passende Empfehlungen weiter, sobald deine aktuelle Warteschlange endet.")
+                footer: Text("Autoplay spielt passende Empfehlungen weiter, sobald deine aktuelle Warteschlange endet. „Externe Next-Song Recommendations“ holt dafür ähnliche nächste Songs von Spotify, YouTube Music, Apple Music & Deezer.")
             ) {
                 Toggle("Autoplay", isOn: $autoplayEnabled)
+                    .tint(Color(hex: "#30d158"))
+
+                Toggle("Externe Next-Song Recommendations", isOn: $externalRecommendationsEnabled)
                     .tint(Color(hex: "#30d158"))
 
                 Picker("Defekte Songs überspringen", selection: $skipTimeout) {
