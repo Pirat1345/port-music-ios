@@ -26,6 +26,12 @@ private actor MusicServiceReadCoordinator {
     private var inFlightAlbums: [String: InFlightEntry<DiscoveryAlbumDetailData?>] = [:]
     private var cachedAlbums: [String: TimedEntry<DiscoveryAlbumDetailData>] = [:]
 
+    private var inFlightFavoriteChecks: [String: InFlightEntry<Bool>] = [:]
+    private var cachedFavoriteChecks: [String: TimedEntry<Bool>] = [:]
+
+    private var inFlightLyrics: [String: InFlightEntry<String?>] = [:]
+    private var cachedLyrics: [String: TimedEntry<String?>] = [:]
+
     func runFavorites(
         key: String,
         ttl: TimeInterval = 3.0,
@@ -152,9 +158,59 @@ private actor MusicServiceReadCoordinator {
         return res
     }
 
+    func runFavoriteCheck(
+        key: String,
+        ttl: TimeInterval = 120.0,
+        loader: @escaping () async -> Bool
+    ) async -> Bool {
+        if let entry = cachedFavoriteChecks[key], Date().timeIntervalSince(entry.storedAt) < ttl {
+            return entry.value
+        }
+        if let existing = inFlightFavoriteChecks[key] {
+            return await existing.task.value
+        }
+        let opToken = UUID()
+        let task = Task { await loader() }
+        inFlightFavoriteChecks[key] = InFlightEntry(token: opToken, task: task)
+        let res = await task.value
+        if inFlightFavoriteChecks[key]?.token == opToken {
+            inFlightFavoriteChecks.removeValue(forKey: key)
+            cachedFavoriteChecks[key] = TimedEntry(value: res, storedAt: Date())
+        }
+        return res
+    }
+
+    func runLyrics(
+        key: String,
+        positiveTTL: TimeInterval = 1800.0,
+        negativeTTL: TimeInterval = 300.0,
+        loader: @escaping () async -> String?
+    ) async -> String? {
+        if let entry = cachedLyrics[key] {
+            let ttl = entry.value != nil ? positiveTTL : negativeTTL
+            if Date().timeIntervalSince(entry.storedAt) < ttl {
+                return entry.value
+            }
+        }
+        if let existing = inFlightLyrics[key] {
+            return await existing.task.value
+        }
+        let opToken = UUID()
+        let task = Task { await loader() }
+        inFlightLyrics[key] = InFlightEntry(token: opToken, task: task)
+        let res = await task.value
+        if inFlightLyrics[key]?.token == opToken {
+            inFlightLyrics.removeValue(forKey: key)
+            cachedLyrics[key] = TimedEntry(value: res, storedAt: Date())
+        }
+        return res
+    }
+
     func invalidateFavorites() {
         inFlightFavorites.removeAll()
         cachedFavorites.removeAll()
+        inFlightFavoriteChecks.removeAll()
+        cachedFavoriteChecks.removeAll()
     }
 
     func invalidateStats() {
@@ -178,6 +234,10 @@ private actor MusicServiceReadCoordinator {
         cachedArtists.removeAll()
         inFlightAlbums.removeAll()
         cachedAlbums.removeAll()
+        inFlightFavoriteChecks.removeAll()
+        cachedFavoriteChecks.removeAll()
+        inFlightLyrics.removeAll()
+        cachedLyrics.removeAll()
     }
 }
 
@@ -2182,46 +2242,52 @@ public final class MusicService {
         let encodedId = trimmed.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmed
         guard let url = URL(string: "\(base)/api/favorites/\(encodedId)") else { return false }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5.0
-        if let tok = token, !tok.isEmpty {
-            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            request.setValue(tok, forHTTPHeaderField: "x-session-token")
-        }
+        let checkKey = "\(base)|\(token ?? "")|\(trimmed)"
+        return await readCoordinator.runFavoriteCheck(key: checkKey) { [weak self] in
+            guard let self else {
+                return await MainActor.run { FavoritesManager.shared.isFavorite(trackId: trimmed) }
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 5.0
+            if let tok = token, !tok.isEmpty {
+                request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+                request.setValue(tok, forHTTPHeaderField: "x-session-token")
+            }
 
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            do {
+                let (data, response) = try await self.session.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                    return await MainActor.run {
+                        FavoritesManager.shared.isFavorite(trackId: trimmed)
+                    }
+                }
+                if let isFav = try? JSONDecoder().decode(Bool.self, from: data) {
+                    return await MainActor.run {
+                        if let pendingVal = FavoritesManager.shared.pendingMutations[trimmed]?.isFavorite {
+                            return pendingVal
+                        }
+                        FavoritesManager.shared.setFavorite(trackId: trimmed, isFavorite: isFav)
+                        return isFav
+                    }
+                }
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let isFav = (json["isFavorite"] as? Bool) ?? (json["favorite"] as? Bool) {
+                    return await MainActor.run {
+                        if let pendingVal = FavoritesManager.shared.pendingMutations[trimmed]?.isFavorite {
+                            return pendingVal
+                        }
+                        FavoritesManager.shared.setFavorite(trackId: trimmed, isFavorite: isFav)
+                        return isFav
+                    }
+                }
                 return await MainActor.run {
                     FavoritesManager.shared.isFavorite(trackId: trimmed)
                 }
-            }
-            if let isFav = try? JSONDecoder().decode(Bool.self, from: data) {
+            } catch {
                 return await MainActor.run {
-                    if let pendingVal = FavoritesManager.shared.pendingMutations[trimmed]?.isFavorite {
-                        return pendingVal
-                    }
-                    FavoritesManager.shared.setFavorite(trackId: trimmed, isFavorite: isFav)
-                    return isFav
+                    FavoritesManager.shared.isFavorite(trackId: trimmed)
                 }
-            }
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let isFav = (json["isFavorite"] as? Bool) ?? (json["favorite"] as? Bool) {
-                return await MainActor.run {
-                    if let pendingVal = FavoritesManager.shared.pendingMutations[trimmed]?.isFavorite {
-                        return pendingVal
-                    }
-                    FavoritesManager.shared.setFavorite(trackId: trimmed, isFavorite: isFav)
-                    return isFav
-                }
-            }
-            return await MainActor.run {
-                FavoritesManager.shared.isFavorite(trackId: trimmed)
-            }
-        } catch {
-            return await MainActor.run {
-                FavoritesManager.shared.isFavorite(trackId: trimmed)
             }
         }
     }
@@ -2489,107 +2555,112 @@ public final class MusicService {
     public func fetchLyrics(trackId: String, title: String, artist: String, album: String? = nil, durationSeconds: Double? = nil, serverURL: String, token: String? = nil) async -> String? {
         guard !serverURL.isEmpty else { return nil }
         let cleanBase = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cacheKey = "\(cleanBase)|\(trackId.lowercased())|\(title.lowercased())|\(artist.lowercased())"
 
-        // Track-Informationen sicher auf dem MainActor auflösen
-        let (currentAlbum, currentDur): (String?, Double?) = await MainActor.run {
-            let tr = AudioPlayerManager.shared.currentTrack
-            return (album ?? tr?.album, durationSeconds ?? tr?.durationSeconds)
-        }
-
-        // 1. Primärer Weg: POST /api/tracks/fetch-lyrics (wie in der Web-App fetchPortMusicLyrics)
-        if let postUrl = URL(string: "\(cleanBase)/api/tracks/fetch-lyrics") {
-            var postReq = URLRequest(url: postUrl)
-            postReq.httpMethod = "POST"
-            postReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let t = token, !t.isEmpty {
-                postReq.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
+        return await readCoordinator.runLyrics(key: cacheKey) { [weak self] in
+            guard let self else { return nil }
+            let (currentAlbum, currentDur): (String?, Double?) = await MainActor.run {
+                let tr = AudioPlayerManager.shared.currentTrack
+                return (album ?? tr?.album, durationSeconds ?? tr?.durationSeconds)
             }
 
-            var postBody: [String: Any] = [
-                "title": title,
-                "artist": artist,
-                "trackId": trackId
+            // 1. Primärer Weg: POST /api/tracks/fetch-lyrics (wie in der Web-App fetchPortMusicLyrics)
+            if let postUrl = URL(string: "\(cleanBase)/api/tracks/fetch-lyrics") {
+                var postReq = URLRequest(url: postUrl)
+                postReq.httpMethod = "POST"
+                postReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                if let t = token, !t.isEmpty {
+                    postReq.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
+                }
+
+                var postBody: [String: Any] = [
+                    "title": title,
+                    "artist": artist,
+                    "trackId": trackId
+                ]
+                if let a = currentAlbum, !a.isEmpty {
+                    postBody["album"] = a
+                }
+                if let d = currentDur, d > 0 {
+                    postBody["duration_seconds"] = d
+                }
+                if trackId.hasPrefix("yt_") {
+                    let vid = trackId.replacingOccurrences(of: "yt_", with: "")
+                    postBody["youtubeUrl"] = "https://www.youtube.com/watch?v=\(vid)"
+                }
+
+                if let bodyData = try? JSONSerialization.data(withJSONObject: postBody),
+                   PortNetworkFirewall.shared.allowsOnlineRequests,
+                   let (data, response) = try? await self.session.upload(for: postReq, from: bodyData),
+                   let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let lrc = json["lyrics"] as? String, !lrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return lrc
+                    }
+                    // Wenn der moderne Endpunkt sauber mit 200 (ohne Lyrics) geantwortet hat, kein redundantes GET /api/lyrics nachfeuern
+                    return nil
+                }
+            }
+
+            // 2. Sekundärer Fallback: GET /api/lyrics?title=...&artist=...
+            var comps = URLComponents(string: "\(cleanBase)/api/lyrics")
+            var queryItems = [
+                URLQueryItem(name: "trackId", value: trackId),
+                URLQueryItem(name: "title", value: title),
+                URLQueryItem(name: "artist", value: artist)
             ]
             if let a = currentAlbum, !a.isEmpty {
-                postBody["album"] = a
+                queryItems.append(URLQueryItem(name: "album", value: a))
             }
             if let d = currentDur, d > 0 {
-                postBody["duration_seconds"] = d
+                queryItems.append(URLQueryItem(name: "duration", value: String(d)))
             }
-            if trackId.hasPrefix("yt_") {
-                let vid = trackId.replacingOccurrences(of: "yt_", with: "")
-                postBody["youtubeUrl"] = "https://www.youtube.com/watch?v=\(vid)"
-            }
+            comps?.queryItems = queryItems
 
-            if let bodyData = try? JSONSerialization.data(withJSONObject: postBody),
-               PortNetworkFirewall.shared.allowsOnlineRequests,
-               let (data, response) = try? await session.upload(for: postReq, from: bodyData),
-               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let lrc = json["lyrics"] as? String, !lrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return lrc
+            guard let url = comps?.url, PortNetworkFirewall.shared.allowsOnlineRequests else { return nil }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &request, token: token, serverURL: cleanBase)
+
+            do {
+                let (data, response) = try await self.session.data(for: request)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let lrc = json["lyrics"] as? String ?? json["lrc"] as? String {
+                        let clean = lrc.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clean.isEmpty && clean.lowercased() != "null" {
+                            return clean
+                        }
+                    }
+                    // Strukturierte Backend-Antwort (LyricsResponse mit lines: [{ text, start, end }])
+                    if let lines = json["lines"] as? [[String: Any]], !lines.isEmpty {
+                        var lrcBuilder = ""
+                        for line in lines {
+                            let lineText = (line["text"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                            let start = line["start"] as? Double ?? 0.0
+                            let min = Int(start) / 60
+                            let sec = Int(start) % 60
+                            let hundredths = Int((start.truncatingRemainder(dividingBy: 1.0)) * 100)
+                            lrcBuilder += String(format: "[%02d:%02d.%02d]%@\n", min, sec, hundredths, lineText)
+                        }
+                        if !lrcBuilder.isEmpty {
+                            return lrcBuilder
+                        }
+                    }
+                    return nil
                 }
-            }
-        }
-
-        // 2. Sekundärer Fallback: GET /api/lyrics?title=...&artist=...
-        var comps = URLComponents(string: "\(cleanBase)/api/lyrics")
-        var queryItems = [
-            URLQueryItem(name: "trackId", value: trackId),
-            URLQueryItem(name: "title", value: title),
-            URLQueryItem(name: "artist", value: artist)
-        ]
-        if let a = currentAlbum, !a.isEmpty {
-            queryItems.append(URLQueryItem(name: "album", value: a))
-        }
-        if let d = currentDur, d > 0 {
-            queryItems.append(URLQueryItem(name: "duration", value: String(d)))
-        }
-        comps?.queryItems = queryItems
-
-        guard let url = comps?.url, PortNetworkFirewall.shared.allowsOnlineRequests else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &request, token: token, serverURL: cleanBase)
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let lrc = json["lyrics"] as? String ?? json["lrc"] as? String {
-                    let clean = lrc.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !clean.isEmpty && clean.lowercased() != "null" {
-                        return clean
-                    }
-                }
-                // Strukturierte Backend-Antwort (LyricsResponse mit lines: [{ text, start, end }])
-                if let lines = json["lines"] as? [[String: Any]], !lines.isEmpty {
-                    var lrcBuilder = ""
-                    for line in lines {
-                        let lineText = (line["text"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-                        let start = line["start"] as? Double ?? 0.0
-                        let min = Int(start) / 60
-                        let sec = Int(start) % 60
-                        let hundredths = Int((start.truncatingRemainder(dividingBy: 1.0)) * 100)
-                        lrcBuilder += String(format: "[%02d:%02d.%02d]%@\n", min, sec, hundredths, lineText)
-                    }
-                    if !lrcBuilder.isEmpty {
-                        return lrcBuilder
-                    }
+                if let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawText.isEmpty,
+                   rawText.lowercased() != "null",
+                   rawText.lowercased() != "undefined",
+                   !rawText.hasPrefix("{"),
+                   !rawText.hasPrefix("[") {
+                    return rawText
                 }
                 return nil
+            } catch {
+                return nil
             }
-            if let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawText.isEmpty,
-               rawText.lowercased() != "null",
-               rawText.lowercased() != "undefined",
-               !rawText.hasPrefix("{"),
-               !rawText.hasPrefix("[") {
-                return rawText
-            }
-            return nil
-        } catch {
-            return nil
         }
     }
 

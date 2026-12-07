@@ -1522,17 +1522,20 @@ public struct FullscreenPlayerView: View {
             return
         }
 
-        let serverFav = await MusicService.shared.checkIsFavorite(trackId: track.id, serverURL: serverURL, token: token)
-        await MainActor.run {
-            self.isFavorite = serverFav
+        async let serverFavTask = MusicService.shared.checkIsFavorite(trackId: track.id, serverURL: serverURL, token: token)
+
+        if cachedLocalLrc != nil {
+            let serverFav = await serverFavTask
+            await MainActor.run {
+                self.isFavorite = serverFav
+            }
+            return
         }
 
-        if cachedLocalLrc == nil {
-            await MainActor.run {
-                self.isLoadingLyrics = true
-            }
+        await MainActor.run {
+            self.isLoadingLyrics = true
         }
-        if let rawLrc = await MusicService.shared.fetchLyrics(
+        async let lyricsTask = MusicService.shared.fetchLyrics(
             trackId: track.id,
             title: track.title,
             artist: track.artist,
@@ -1540,7 +1543,13 @@ public struct FullscreenPlayerView: View {
             durationSeconds: track.durationSeconds > 0 ? track.durationSeconds : nil,
             serverURL: serverURL,
             token: token
-        ) {
+        )
+        let (serverFav, rawLrc) = await (serverFavTask, lyricsTask)
+        await MainActor.run {
+            self.isFavorite = serverFav
+        }
+
+        if let rawLrc {
             let parsed = parseLRC(rawLrc)
             if !parsed.isEmpty && OfflineDownloadManager.shared.isDownloaded(trackId: track.id) {
                 OfflineDownloadManager.shared.saveLyrics(rawLrc, for: track.id)
@@ -1548,7 +1557,7 @@ public struct FullscreenPlayerView: View {
             await MainActor.run {
                 self.lyricsLines = parsed
             }
-        } else if cachedLocalLrc == nil {
+        } else {
             await MainActor.run {
                 self.lyricsLines = []
             }
