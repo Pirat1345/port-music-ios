@@ -19,6 +19,7 @@ public final class SystemVolumeManager: ObservableObject {
 
         // Retain hidden MPVolumeView so programmatic slider changes remain connected
         let volumeView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
+        volumeView.showsRouteButton = false
         volumeView.alpha = 0.0001
         self.volumeView = volumeView
         for subview in volumeView.subviews {
@@ -65,6 +66,7 @@ public final class SystemVolumeManager: ObservableObject {
             slider.sendActions(for: .valueChanged)
         } else {
             let volumeView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
+            volumeView.showsRouteButton = false
             for subview in volumeView.subviews {
                 if let slider = subview as? UISlider {
                     self.volumeSlider = slider
