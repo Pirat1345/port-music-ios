@@ -84,57 +84,6 @@ private extension AnyTransition {
     }
 }
 
-private struct PortArtworkShadowPlate: UIViewRepresentable {
-    let cornerRadius: CGFloat
-
-    final class PlateView: UIView {
-        var cornerRadius: CGFloat = 14 {
-            didSet {
-                if oldValue != cornerRadius {
-                    lastBounds = .zero
-                    setNeedsLayout()
-                }
-            }
-        }
-        private var lastBounds: CGRect = .zero
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isUserInteractionEnabled = false
-            isAccessibilityElement = false
-            backgroundColor = .clear
-            layer.shadowColor = UIColor.black.cgColor
-            layer.shadowOpacity = 0.44
-            layer.shadowRadius = 24
-            layer.shadowOffset = CGSize(width: 0, height: 12)
-        }
-
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard bounds != lastBounds else { return }
-            lastBounds = bounds
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
-            CATransaction.commit()
-        }
-    }
-
-    func makeUIView(context: Context) -> PlateView {
-        let view = PlateView()
-        view.cornerRadius = cornerRadius
-        return view
-    }
-
-    func updateUIView(_ uiView: PlateView, context: Context) {
-        uiView.cornerRadius = cornerRadius
-    }
-}
-
 private struct PortAirPlayPickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
@@ -943,12 +892,10 @@ public struct FullscreenPlayerView: View {
             : .spring(response: 0.34, dampingFraction: 0.88)
         let playStateAnimation: Animation = reduceMotion
             ? .easeOut(duration: 0.16)
-            : (player.isPlaying
-                ? .spring(response: 0.48, dampingFraction: 0.60)
-                : .spring(response: 0.42, dampingFraction: 0.64))
-        let playScale: CGFloat = (isLarge && !reduceMotion) ? (player.isPlaying ? 1.0 : 0.81) : 1.0
-        let shadowOpacity: Double = player.isPlaying ? 1.0 : 0.26
-        let pausedReduceMotionOpacity: Double = (isLarge && reduceMotion && !player.isPlaying) ? 0.82 : 1.0
+            : .spring(response: 0.39, dampingFraction: 0.56)
+        let playScale: CGFloat = (isLarge && !reduceMotion) ? (player.isPlaying ? 1.0 : 0.78) : 1.0
+        let artworkSaturation: Double = (isLarge && !player.isPlaying) ? 0.90 : 1.0
+        let pausedReduceMotionOpacity: Double = (isLarge && reduceMotion && !player.isPlaying) ? 0.84 : 1.0
 
         return ZStack(alignment: .center) {
             ZStack(alignment: .center) {
@@ -990,17 +937,23 @@ public struct FullscreenPlayerView: View {
             .animation(artworkSpring, value: trackKey)
         }
         .frame(width: maxSize, height: maxSize)
+        .background {
+            if isLarge {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color(white: 0.08))
+                    .shadow(
+                        color: Color.black.opacity(player.isPlaying ? 0.44 : 0.16),
+                        radius: player.isPlaying ? 28 : 7,
+                        x: 0,
+                        y: player.isPlaying ? 16 : 4
+                    )
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
         )
-        .background {
-            if isLarge {
-                PortArtworkShadowPlate(cornerRadius: cornerRadius)
-                    .opacity(shadowOpacity)
-                    .allowsHitTesting(false)
-            }
-        }
+        .saturation(artworkSaturation)
         .opacity(pausedReduceMotionOpacity)
         .scaleEffect(playScale)
         .animation(playStateAnimation, value: player.isPlaying)
@@ -1234,7 +1187,7 @@ public struct FullscreenPlayerView: View {
                     } else {
                         playPauseSymbol(size: playSize, isPlaying: player.isPlaying)
                             .offset(x: player.isPlaying ? 0 : 2)
-                            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: player.isPlaying)
+                            .animation(.spring(response: 0.28, dampingFraction: 0.68), value: player.isPlaying)
                     }
                 }
                 .animation(.easeOut(duration: 0.16), value: player.isBuffering)
