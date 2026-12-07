@@ -1793,7 +1793,7 @@ public struct HomeView: View {
 
         // 2. Top-Künstler Deep Cuts & Release Radar (mit echten aufgelösten Song-IDs statt Album-IDs)
         var spotlightResult: (name: String, tracks: [Track])? = nil
-        var radarCandidates: [(item: DiscoveryArtistAlbum, fallbackArtistPic: String?)] = []
+        var radarCandidates: [(item: DiscoveryArtistAlbumItem, fallbackArtistPic: String?)] = []
         let currentYear = Calendar.current.component(.year, from: Date())
 
         for (idx, artistName) in topArtists.prefix(3).enumerated() {
