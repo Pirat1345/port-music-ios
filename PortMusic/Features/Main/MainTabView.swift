@@ -135,7 +135,7 @@ public struct MainTabView: View {
     @State private var radioPath: [AppRoute] = []
     @State private var podcastsPath: [AppRoute] = []
     @State private var searchPath: [AppRoute] = []
-    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var playerPresence = AudioPlayerPresence.shared
     @ObservedObject private var session = SessionManager.shared
 
     public init(user: UserProfile, serverURL: String, onLogout: @escaping () -> Void) {
@@ -209,13 +209,13 @@ public struct MainTabView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipShape(Rectangle())
 
-                            if player.currentTrack != nil {
+                            if playerPresence.hasActiveTrack {
                                 DesktopLiquidPlayerBar(
                                     serverURL: serverURL,
                                     availableWidth: max(320, desktopContentWidth - 40),
                                     onOpenFullscreen: { panel in
                                         fullscreenInitialSidePanel = panel
-                                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                        withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.92)) {
                                             showFullscreenPlayer = true
                                         }
                                     },
@@ -244,9 +244,8 @@ public struct MainTabView: View {
                         && compactBarWidth
                     let showCompactNativeHost = useCompactNativeHost
                         && !effectiveIsMinimized
-                        && !showFullscreenPlayer
                     let useNativeSearchRole = !useCompactNativeHost && separateLastTab
-                    let hideSystemTabBar = effectiveIsMinimized || showFullscreenPlayer || useCompactNativeHost
+                    let hideSystemTabBar = effectiveIsMinimized || useCompactNativeHost
 
                     compactRootTabView(
                         useNativeSearchRole: useNativeSearchRole,
@@ -311,16 +310,17 @@ public struct MainTabView: View {
                             landscapeSideInsets: landscapeSideInsets,
                             isPad: isPad
                         )
-                        .opacity(isKeyboardVisible ? 0.0 : 1.0)
-                        .allowsHitTesting(!isKeyboardVisible)
+                        .opacity((isKeyboardVisible || showFullscreenPlayer) ? 0.0 : 1.0)
+                        .allowsHitTesting(!isKeyboardVisible && !showFullscreenPlayer)
                         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: customTabsRaw)
                         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: separateLastTab)
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
+                        .animation(.easeOut(duration: 0.16), value: showFullscreenPlayer)
                         .zIndex(45)
                     }
 
                     // ── Dynamische Steuerelement-Leiste (Organischer, fließender Übergang zwischen Vollmodus & Minimiertem Modus) ──
-                    if effectiveIsMinimized || player.currentTrack != nil {
+                    if effectiveIsMinimized || playerPresence.hasActiveTrack {
                         let targetMinimizedBottomFromScreen: CGFloat = isPhoneLandscape
                             ? 12
                             : (measuredTabBarMetrics.bottomFromBottom > 8
@@ -391,7 +391,7 @@ public struct MainTabView: View {
                             }
 
                             // 2. Mittiger Player
-                            if player.currentTrack != nil {
+                            if playerPresence.hasActiveTrack {
                                 PlayerBarView(
                                     serverURL: serverURL,
                                     isInline: effectiveIsMinimized,
@@ -399,7 +399,7 @@ public struct MainTabView: View {
                                     inlineHeightOverride: compactCircleSide,
                                     onOpenFullscreen: {
                                         fullscreenInitialSidePanel = .none
-                                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                        withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.92)) {
                                             showFullscreenPlayer = true
                                         }
                                     },
@@ -495,10 +495,14 @@ public struct MainTabView: View {
                     )
                     .ignoresSafeArea()
                     .transition(
-                        .asymmetric(
-                            insertion: .move(edge: .bottom).combined(with: .opacity),
-                            removal: .opacity
-                        )
+                        UIAccessibility.isReduceMotionEnabled
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .move(edge: .bottom)
+                                    .combined(with: .scale(scale: 0.96, anchor: .bottom))
+                                    .combined(with: .opacity),
+                                removal: .opacity
+                            )
                     )
                     .zIndex(999)
                 }
@@ -567,8 +571,10 @@ public struct MainTabView: View {
         .preferredColorScheme(.dark)
         .tint(.white)
         .task {
-            await player.syncLastPlayedFromServerIfNeeded(serverURL: serverURL, token: SessionManager.shared.currentToken)
+            await AudioPlayerManager.shared.syncLastPlayedFromServerIfNeeded(serverURL: serverURL, token: SessionManager.shared.currentToken)
             await SessionManager.shared.refreshUserProfile()
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            _ = SystemVolumeManager.shared
         }
         .onReceive(NotificationCenter.default.publisher(for: .portMusicNavigateToArtist)) { notif in
             guard let rawName = notif.userInfo?["name"] as? String else { return }

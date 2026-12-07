@@ -3,6 +3,7 @@ import AVFoundation
 import MediaPlayer
 import Combine
 import UIKit
+import CoreImage
 
 @MainActor
 public final class AudioPlayerProgress: ObservableObject {
@@ -14,11 +15,30 @@ public final class AudioPlayerProgress: ObservableObject {
 }
 
 @MainActor
+public final class AudioPlayerPresence: ObservableObject {
+    public static let shared = AudioPlayerPresence()
+
+    @Published public private(set) var hasActiveTrack: Bool = false
+
+    private init() {}
+
+    fileprivate func update(hasTrack: Bool) {
+        if hasActiveTrack != hasTrack {
+            hasActiveTrack = hasTrack
+        }
+    }
+}
+
+@MainActor
 public final class AudioPlayerManager: ObservableObject {
     public static let shared = AudioPlayerManager()
 
     // MARK: - Reactive State (Non-High-Frequency)
-    @Published public private(set) var currentTrack: Track? = nil
+    @Published public private(set) var currentTrack: Track? = nil {
+        didSet {
+            AudioPlayerPresence.shared.update(hasTrack: currentTrack != nil)
+        }
+    }
     @Published public private(set) var isPlaying: Bool = false
     @Published public private(set) var isBuffering: Bool = false
     @Published public private(set) var isPlayingOffline: Bool = false
@@ -50,6 +70,19 @@ public final class AudioPlayerManager: ObservableObject {
     private var isExtendingAutoplay: Bool = false
     private var prefetchedStreamIds: Set<String> = []
     private var skipTimerWorkItem: DispatchWorkItem? = nil
+
+    private struct PreloadedPlayerItem {
+        let trackId: String
+        let qualityKey: String
+        let isOffline: Bool
+        let item: AVPlayerItem
+    }
+    private var preloadedNextItem: PreloadedPlayerItem? = nil
+    private let persistenceQueue = DispatchQueue(label: "com.portmusic.player.persistence", qos: .utility)
+    private var persistStateWorkItem: DispatchWorkItem? = nil
+    private var persistRecentWorkItem: DispatchWorkItem? = nil
+    private var playbackReportTask: Task<Void, Never>? = nil
+    nonisolated private static let sharedBackdropCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private struct ActiveListenSession {
         let clientEventId: String
@@ -90,6 +123,7 @@ public final class AudioPlayerManager: ObservableObject {
     private var itemDurationObserver: NSKeyValueObservation? = nil
     private var itemBufferObserver: NSKeyValueObservation? = nil
     @Published public private(set) var nowPlayingArtwork: UIImage? = nil
+    @Published public private(set) var nowPlayingBlurredBackdrop: UIImage? = nil
 
     public func setVolume(_ volume: Float) {
         avPlayer?.volume = max(0.0, min(1.0, volume))
@@ -304,6 +338,10 @@ public final class AudioPlayerManager: ObservableObject {
         recentEarlySkipArtists.removeAll()
         sessionBlockedArtists.removeAll()
         nowPlayingArtwork = nil
+        nowPlayingBlurredBackdrop = nil
+        preloadedNextItem = nil
+        playbackReportTask?.cancel()
+        playbackReportTask = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
 
         let ud = UserDefaults.standard
@@ -316,14 +354,27 @@ public final class AudioPlayerManager: ObservableObject {
 
     public func persistPlayerState() {
         guard let track = currentTrack else { return }
-        if let data = try? JSONEncoder().encode(track) {
-            UserDefaults.standard.set(data, forKey: lastPlayedTrackKey)
+        let savedTime = self.currentTime
+        let savedDuration = self.duration
+        let queueSnapshot = self.queue
+        let trackKey = lastPlayedTrackKey
+        let timeKey = lastPlayedTimeKey
+        let durationKey = lastPlayedDurationKey
+        let queueKey = lastPlayedQueueKey
+
+        persistStateWorkItem?.cancel()
+        let work = DispatchWorkItem {
+            if let data = try? JSONEncoder().encode(track) {
+                UserDefaults.standard.set(data, forKey: trackKey)
+            }
+            UserDefaults.standard.set(savedTime, forKey: timeKey)
+            UserDefaults.standard.set(savedDuration, forKey: durationKey)
+            if let qData = try? JSONEncoder().encode(queueSnapshot) {
+                UserDefaults.standard.set(qData, forKey: queueKey)
+            }
         }
-        UserDefaults.standard.set(self.currentTime, forKey: lastPlayedTimeKey)
-        UserDefaults.standard.set(self.duration, forKey: lastPlayedDurationKey)
-        if let qData = try? JSONEncoder().encode(self.queue) {
-            UserDefaults.standard.set(qData, forKey: lastPlayedQueueKey)
-        }
+        persistStateWorkItem = work
+        persistenceQueue.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     public func syncLastPlayedFromServerIfNeeded(serverURL: String, token: String?) async {
@@ -350,8 +401,15 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func persistRecentTracks() {
-        guard let data = try? JSONEncoder().encode(self.recentTracks) else { return }
-        UserDefaults.standard.set(data, forKey: recentTracksStorageKey)
+        let snapshot = self.recentTracks
+        let storageKey = recentTracksStorageKey
+        persistRecentWorkItem?.cancel()
+        let work = DispatchWorkItem {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+        persistRecentWorkItem = work
+        persistenceQueue.asyncAfter(deadline: .now() + 0.2, execute: work)
     }
 
     // MARK: - Audio Session Configuration
@@ -466,6 +524,9 @@ public final class AudioPlayerManager: ObservableObject {
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
         isExtendingAutoplay = false
+        if let pre = preloadedNextItem, !pre.isOffline {
+            preloadedNextItem = nil
+        }
 
         if let current = currentTrack,
            !current.isLive,
@@ -702,16 +763,23 @@ public final class AudioPlayerManager: ObservableObject {
             )
         }
 
-        // Background Playback Reporting to server (nur wenn online, nur /api/playback ohne Stats-Blob-Sync)
+        // Background Playback Reporting to server (debounced bei schnellem Skippen)
+        playbackReportTask?.cancel()
         if SessionManager.shared.allowsOnlineRequests {
-            Task {
+            playbackReportTask = Task {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
                 await MusicService.shared.reportPlayback(track: track, serverURL: effectiveServerURL, token: token)
             }
         }
 
         // Hybrid-Wiedergabe: Bevorzuge lokale Offline-Datei, falls vorhanden (0 ms Latenz, kein Traffic)
+        let localFileURL = OfflineDownloadManager.shared.localAudioFileURL(for: track.id)
+        let isOfflinePlayback = (localFileURL != nil)
+        let resolvedQualityKey = qualityOverride ?? PortNetworkFirewall.shared.effectiveAudioQuality
+
         let playbackURL: URL
-        if let localURL = OfflineDownloadManager.shared.localAudioFileURL(for: track.id) {
+        if let localURL = localFileURL {
             playbackURL = localURL
             self.isPlayingOffline = true
         } else if !SessionManager.shared.allowsOnlineRequests {
@@ -731,16 +799,35 @@ public final class AudioPlayerManager: ObservableObject {
         cleanupCurrentItem()
 
         let playerItem: AVPlayerItem
-        if isPlayingOffline {
-            playerItem = AVPlayerItem(url: playbackURL)
+        if let pre = preloadedNextItem,
+           pre.trackId == track.id,
+           pre.isOffline == isOfflinePlayback,
+           pre.qualityKey == resolvedQualityKey {
+            playerItem = pre.item
+            preloadedNextItem = nil
+            if playerItem.status == .readyToPlay {
+                self.isBuffering = false
+                let preDur = playerItem.duration.seconds
+                if !track.isLive {
+                    let resolved = resolveAuthoritativeDuration(knownTrack: track, audioDuration: preDur)
+                    if resolved > 0 && (self.duration <= 0 || self.duration > resolved * 1.7) {
+                        self.duration = resolved
+                    }
+                }
+            }
         } else {
-            let asset = AVURLAsset(
-                url: playbackURL,
-                options: [AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic]
-            )
-            playerItem = AVPlayerItem(asset: asset)
+            preloadedNextItem = nil
+            if isPlayingOffline {
+                playerItem = AVPlayerItem(url: playbackURL)
+            } else {
+                let asset = AVURLAsset(
+                    url: playbackURL,
+                    options: [AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic]
+                )
+                playerItem = AVPlayerItem(asset: asset)
+            }
+            playerItem.preferredForwardBufferDuration = 6.0
         }
-        playerItem.preferredForwardBufferDuration = 6.0
         observePlayerItem(playerItem)
 
         if let existing = avPlayer {
@@ -759,6 +846,10 @@ public final class AudioPlayerManager: ObservableObject {
             self.activeListenSession = sess
         }
 
+        if isPlayingOffline {
+            let effUrl = effectiveServerURL
+            prepareNextTrackPrebufferIfNeeded(serverURL: effUrl, forceForDataSaverWindow: false)
+        }
         prefetchUpcomingQueueTracks(serverURL: effectiveServerURL)
         updateNowPlayingInfo()
         loadArtwork(from: track.coverUrl)
@@ -855,7 +946,11 @@ public final class AudioPlayerManager: ObservableObject {
 
             let insertPos = min(max(0, self.queueIndex + 1), self.queue.count)
             self.queue.insert(contentsOf: fresh, at: insertPos)
+            self.preloadedNextItem = nil
             self.prefetchUpcomingQueueTracks(serverURL: effectiveURL)
+            if !PortNetworkFirewall.shared.isDataSaverActive {
+                self.prepareNextTrackPrebufferIfNeeded(serverURL: effectiveURL, forceForDataSaverWindow: false)
+            }
         }
     }
 
@@ -1355,10 +1450,12 @@ public final class AudioPlayerManager: ObservableObject {
 
     public func toggleShuffle() {
         isShuffle.toggle()
+        preloadedNextItem = nil
     }
 
     public func toggleRepeat() {
         isRepeat.toggle()
+        preloadedNextItem = nil
     }
 
     // MARK: - Queue Management
@@ -1370,10 +1467,12 @@ public final class AudioPlayerManager: ObservableObject {
         }
         let insertIndex = min(queueIndex + 1, queue.count)
         queue.insert(track, at: insertIndex)
+        preloadedNextItem = nil
         if let activeURL = currentServerURL ?? SessionManager.shared.serverURL,
            SessionManager.shared.allowsOnlineRequests,
            !SessionManager.shared.isDataSaverActive {
             MusicService.shared.prefetchStream(for: track, serverURL: activeURL)
+            prepareNextTrackPrebufferIfNeeded(serverURL: activeURL, forceForDataSaverWindow: false)
         }
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
@@ -1388,6 +1487,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
         let insertIndex = min(queueIndex + 1, queue.count)
         queue.insert(contentsOf: tracks, at: insertIndex)
+        preloadedNextItem = nil
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
         }
@@ -1400,6 +1500,11 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
         queue.append(track)
+        if let activeURL = currentServerURL ?? SessionManager.shared.serverURL {
+            if !PortNetworkFirewall.shared.isDataSaverActive {
+                prepareNextTrackPrebufferIfNeeded(serverURL: activeURL, forceForDataSaverWindow: false)
+            }
+        }
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
         }
@@ -1411,6 +1516,7 @@ public final class AudioPlayerManager: ObservableObject {
         var upcoming = Array(queue[startIdx...])
         upcoming.move(fromOffsets: fromOffsets, toOffset: toOffset)
         queue.replaceSubrange(startIdx..<queue.count, with: upcoming)
+        preloadedNextItem = nil
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
         }
@@ -1419,12 +1525,14 @@ public final class AudioPlayerManager: ObservableObject {
     public func removeUpcomingQueueItem(at queueArrayIndex: Int) {
         guard queueArrayIndex > queueIndex, queueArrayIndex < queue.count else { return }
         queue.remove(at: queueArrayIndex)
+        preloadedNextItem = nil
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
         }
     }
 
     public func pruneQueueToDownloadedOnly() {
+        preloadedNextItem = nil
         let downloader = OfflineDownloadManager.shared
         let filtered = queue.filter { downloader.isDownloaded(trackId: $0.id) }
         if filtered.isEmpty {
@@ -1494,6 +1602,10 @@ public final class AudioPlayerManager: ObservableObject {
                         self.seek(to: seekTarget)
                     }
                     self.updateNowPlayingInfo()
+                    let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
+                    if !PortNetworkFirewall.shared.isDataSaverActive {
+                        self.prepareNextTrackPrebufferIfNeeded(serverURL: effUrl, forceForDataSaverWindow: false)
+                    }
                 case .failed:
                     self.skipTimerWorkItem?.cancel()
                     self.skipTimerWorkItem = nil
@@ -1567,6 +1679,18 @@ public final class AudioPlayerManager: ObservableObject {
                             self.enqueueSessionEvent(sess, isComplete: false, syncIfOnline: true)
                         } else {
                             self.activeListenSession = sess
+                        }
+
+                        // Data-Saver-Prebuffering: erst 12s vor Songende (oder nach >= 30s bei fehlender Gesamtdauer)
+                        if PortNetworkFirewall.shared.isDataSaverActive,
+                           self.preloadedNextItem == nil,
+                           let cur = self.currentTrack, !cur.isLive {
+                            let inLateWindow = (self.duration > 15.0 && (self.duration - sec) <= 12.0)
+                                || (self.duration <= 15.0 && sess.activeListenedSec >= 30.0)
+                            if inLateWindow {
+                                let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
+                                self.prepareNextTrackPrebufferIfNeeded(serverURL: effUrl, forceForDataSaverWindow: true)
+                            }
                         }
                     } else {
                         sess.lastObservedPlayerSec = sec
@@ -1679,10 +1803,81 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private func prepareNextTrackPrebufferIfNeeded(serverURL: String, forceForDataSaverWindow: Bool) {
+        guard !JamManager.shared.isInJam, !isShuffle, !queue.isEmpty else { return }
+
+        let nextIdx: Int
+        if queueIndex + 1 < queue.count {
+            nextIdx = queueIndex + 1
+        } else if isRepeat && queue.count > 1 {
+            nextIdx = 0
+        } else {
+            return
+        }
+
+        let nextTrack = queue[nextIdx]
+        guard !nextTrack.isLive, nextTrack.id != currentTrack?.id else { return }
+
+        let localURL = OfflineDownloadManager.shared.localAudioFileURL(for: nextTrack.id)
+        let isOffline = (localURL != nil)
+        let isDataSaver = PortNetworkFirewall.shared.isDataSaverActive
+
+        // Im Data-Saver-Modus nicht beim Songstart vorladen, sondern erst im späten 12s-/30s-Fenster
+        if !isOffline && isDataSaver && !forceForDataSaverWindow {
+            return
+        }
+
+        let targetQuality = isDataSaver ? "low" : PortNetworkFirewall.shared.effectiveAudioQuality
+        if let existing = preloadedNextItem,
+           existing.trackId == nextTrack.id,
+           existing.isOffline == isOffline,
+           existing.qualityKey == targetQuality {
+            return
+        }
+
+        if let localURL {
+            let item = AVPlayerItem(url: localURL)
+            item.preferredForwardBufferDuration = 6.0
+            preloadedNextItem = PreloadedPlayerItem(
+                trackId: nextTrack.id,
+                qualityKey: targetQuality,
+                isOffline: true,
+                item: item
+            )
+            return
+        }
+
+        guard !serverURL.isEmpty,
+              SessionManager.shared.allowsOnlineRequests,
+              let streamURL = MusicService.shared.streamURL(for: nextTrack, serverURL: serverURL, qualityOverride: isDataSaver ? "low" : nil) else {
+            return
+        }
+
+        let asset = AVURLAsset(
+            url: streamURL,
+            options: [AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic]
+        )
+        let item = AVPlayerItem(asset: asset)
+        if isDataSaver {
+            // Gedrosselt: maximal ~15-30s Anfangspuffer in Low-Bitrate
+            item.preferredPeakBitRate = 96_000
+            item.preferredForwardBufferDuration = 15.0
+        } else {
+            item.preferredForwardBufferDuration = 6.0
+        }
+
+        preloadedNextItem = PreloadedPlayerItem(
+            trackId: nextTrack.id,
+            qualityKey: targetQuality,
+            isOffline: false,
+            item: item
+        )
+    }
+
     private func prefetchUpcomingQueueTracks(serverURL: String) {
         guard !serverURL.isEmpty,
               SessionManager.shared.allowsOnlineRequests,
-              !SessionManager.shared.isDataSaverActive else { return }
+              !PortNetworkFirewall.shared.isDataSaverActive else { return }
         let startIdx = max(0, queueIndex + 1)
         guard startIdx < queue.count else { return }
         let upperBound = min(queue.count, startIdx + 2)
@@ -1908,15 +2103,43 @@ public final class AudioPlayerManager: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
+    nonisolated private static func makeBlurredBackdrop(from image: UIImage) -> UIImage? {
+        let targetSize = CGSize(width: 96, height: 96)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let downsampled = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let ciInput = CIImage(image: downsampled) else { return downsampled }
+        let clamped = ciInput.clampedToExtent()
+        guard let blur = CIFilter(name: "CIGaussianBlur") else { return downsampled }
+        blur.setValue(clamped, forKey: kCIInputImageKey)
+        blur.setValue(12.0, forKey: kCIInputRadiusKey)
+        guard let output = blur.outputImage,
+              let cgImage = sharedBackdropCIContext.createCGImage(output, from: ciInput.extent) else {
+            return downsampled
+        }
+        return UIImage(cgImage: cgImage)
+    }
+
     private func loadArtwork(from urlString: String?) {
         let targetId = currentTrack?.id
         nowPlayingArtwork = nil
+        nowPlayingBlurredBackdrop = nil
 
-        // 1. Lokales Offline-Cover direkt von Flash laden (sofortiges Artwork ohne Netzwerk)
+        // 1. Lokales Offline-Cover asynchron von Flash dekodieren (kein Main-Thread-I/O)
         if let tid = targetId,
-           let localImage = OfflineDownloadManager.shared.localCoverImage(for: tid) {
-            self.nowPlayingArtwork = localImage
-            self.updateNowPlayingInfo()
+           let localCoverURL = OfflineDownloadManager.shared.localCoverFileURL(for: tid) {
+            Task.detached(priority: .userInitiated) {
+                guard let localImage = UIImage(contentsOfFile: localCoverURL.path) else { return }
+                let blurred = Self.makeBlurredBackdrop(from: localImage)
+                await MainActor.run {
+                    if self.currentTrack?.id == tid {
+                        self.nowPlayingArtwork = localImage
+                        self.nowPlayingBlurredBackdrop = blurred
+                        self.updateNowPlayingInfo()
+                    }
+                }
+            }
             return
         }
 
@@ -1924,9 +2147,13 @@ public final class AudioPlayerManager: ObservableObject {
         if let tid = targetId, OfflineDownloadManager.shared.localAudioFileURL(for: tid) != nil {
             Task {
                 if let embedded = await OfflineDownloadManager.shared.extractAndCacheArtwork(for: tid) {
+                    let blurred = await Task.detached(priority: .utility) {
+                        Self.makeBlurredBackdrop(from: embedded)
+                    }.value
                     await MainActor.run {
                         if self.currentTrack?.id == tid {
                             self.nowPlayingArtwork = embedded
+                            self.nowPlayingBlurredBackdrop = blurred
                             self.updateNowPlayingInfo()
                         }
                     }
@@ -1943,9 +2170,13 @@ public final class AudioPlayerManager: ObservableObject {
 
         Task {
             if let image = await PortImageCache.shared.loadImage(for: url) {
+                let blurred = await Task.detached(priority: .utility) {
+                    Self.makeBlurredBackdrop(from: image)
+                }.value
                 await MainActor.run {
                     if self.currentTrack?.id == targetId {
                         self.nowPlayingArtwork = image
+                        self.nowPlayingBlurredBackdrop = blurred
                         self.updateNowPlayingInfo()
                     }
                 }

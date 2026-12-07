@@ -2,7 +2,7 @@ import SwiftUI
 import MediaPlayer
 import AVKit
 
-private struct PortAirPlayRouteButton: UIViewRepresentable {
+private struct PortAirPlayPickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.backgroundColor = .clear
@@ -13,6 +13,31 @@ private struct PortAirPlayRouteButton: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+private struct PortAirPlayRouteButton: View {
+    @State private var isPickerMounted: Bool = false
+
+    var body: some View {
+        ZStack {
+            if isPickerMounted {
+                PortAirPlayPickerRepresentable()
+                    .transition(.opacity)
+            } else {
+                Image(systemName: "airplayaudio")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.72))
+            }
+        }
+        .onAppear {
+            guard !isPickerMounted else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    isPickerMounted = true
+                }
+            }
+        }
+    }
 }
 
 public struct FullscreenPlayerView: View {
@@ -164,7 +189,7 @@ public struct FullscreenPlayerView: View {
             )
             let safeTop = hwInsets.top
             let resolvedBackgroundCoverURL: URL? = {
-                guard player.nowPlayingArtwork == nil else { return nil }
+                guard player.nowPlayingBlurredBackdrop == nil, player.nowPlayingArtwork == nil else { return nil }
                 let offlineCover = player.currentTrack.flatMap { offlineManager.localCoverFileURL(for: $0.id) }
                 return offlineCover ?? resolveCoverURL(player.currentTrack?.coverUrl, serverURL: serverURL)
             }()
@@ -174,6 +199,7 @@ public struct FullscreenPlayerView: View {
                     .frame(width: fullWidth, height: fullHeight)
 
                 FullscreenBackgroundLayer(
+                    blurredBackdrop: player.nowPlayingBlurredBackdrop,
                     artwork: player.nowPlayingArtwork,
                     coverURL: resolvedBackgroundCoverURL,
                     width: fullWidth,
@@ -1473,14 +1499,16 @@ private func activeLyricLineId(in lines: [LyricLine], at time: Double) -> String
     return lines.last(where: { $0.time <= time + 0.15 })?.id
 }
 
-// MARK: - Weichgezeichneter Album-Hintergrund (Equatable isoliert: 0 Redraws während Drag)
+// MARK: - Weichgezeichneter Album-Hintergrund (Vorgerendert + Equatable isoliert: 0 Live-Blur-Stall beim Öffnen)
 private struct FullscreenBackgroundLayer: View, Equatable {
+    let blurredBackdrop: UIImage?
     let artwork: UIImage?
     let coverURL: URL?
     let width: CGFloat
     let height: CGFloat
 
     static func == (lhs: FullscreenBackgroundLayer, rhs: FullscreenBackgroundLayer) -> Bool {
+        lhs.blurredBackdrop === rhs.blurredBackdrop &&
         lhs.artwork === rhs.artwork &&
         lhs.coverURL == rhs.coverURL &&
         lhs.width == rhs.width &&
@@ -1495,31 +1523,39 @@ private struct FullscreenBackgroundLayer: View, Equatable {
             Color(hex: "#121215")
                 .frame(width: width, height: height)
 
-            Group {
-                if let artwork = artwork {
-                    Image(uiImage: artwork)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: lowW, height: lowH)
-                        .blur(radius: 16)
-                        .opacity(0.56)
-                        .scaleEffect(4.6)
-                } else {
-                    PortCachedAsyncImage(url: coverURL) { image in
-                        image
+            if !UIAccessibility.isReduceTransparencyEnabled {
+                Group {
+                    if let blurredBackdrop {
+                        Image(uiImage: blurredBackdrop)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: width, height: height)
+                            .opacity(0.62)
+                    } else if let artwork = artwork {
+                        Image(uiImage: artwork)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
                             .frame(width: lowW, height: lowH)
                             .blur(radius: 16)
                             .opacity(0.56)
                             .scaleEffect(4.6)
-                    } placeholder: {
-                        Color.clear
+                    } else {
+                        PortCachedAsyncImage(url: coverURL) { image in
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: lowW, height: lowH)
+                                .blur(radius: 16)
+                                .opacity(0.56)
+                                .scaleEffect(4.6)
+                        } placeholder: {
+                            Color.clear
+                        }
                     }
                 }
+                .frame(width: width, height: height)
+                .clipped()
             }
-            .frame(width: width, height: height)
-            .clipped()
 
             LinearGradient(
                 stops: [
@@ -1533,7 +1569,6 @@ private struct FullscreenBackgroundLayer: View, Equatable {
             .frame(width: width, height: height)
         }
         .frame(width: width, height: height)
-        .drawingGroup(opaque: true)
         .clipped()
     }
 }

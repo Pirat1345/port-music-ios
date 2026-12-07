@@ -22,6 +22,7 @@ public struct PlayerBarView: View {
     @State private var touchStartTime: Date? = nil
     @State private var longPressWorkItem: DispatchWorkItem? = nil
     @State private var didTriggerLongPress: Bool = false
+    @State private var isPressed: Bool = false
 
     public init(
         serverURL: String,
@@ -103,6 +104,8 @@ public struct PlayerBarView: View {
             .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
             .contentShape(Capsule())
             .portLiquidGlassCapsule(interactive: true, enabled: useLiquidGlass)
+            .scaleEffect(isPressed ? 0.97 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
             .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isInline)
         }
     }
@@ -120,6 +123,7 @@ public struct PlayerBarView: View {
                 if touchStartTime == nil {
                     touchStartTime = Date()
                     didTriggerLongPress = false
+                    isPressed = true
 
                     // Timer für langes Drücken (0.38s)
                     let workItem = DispatchWorkItem { [onLongPress] in
@@ -142,6 +146,7 @@ public struct PlayerBarView: View {
 
                 if distance > 14 {
                     hasSwiped = true
+                    if isPressed { isPressed = false }
                 }
 
                 // Richtungssperre: Nach 14 Punkten feststellen, ob der Zug horizontal erfolgt
@@ -164,6 +169,7 @@ public struct PlayerBarView: View {
                 // Laufenden Timer verwerfen
                 longPressWorkItem?.cancel()
                 longPressWorkItem = nil
+                isPressed = false
 
                 guard !isTransitioning else {
                     touchStartTime = nil
@@ -216,19 +222,19 @@ public struct PlayerBarView: View {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.impactOccurred()
                     // Text gleitet in die linke Fade-Maske und blendet aus
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        horizontalDragOffset = -42
+                    withAnimation(.easeOut(duration: 0.10)) {
+                        horizontalDragOffset = -36
                         textOpacity = 0.0
                     }
                     player.next(serverURL: serverURL)
                     // Neuer Songtext gleitet von rechts aus der Fade-Maske zur Mitte
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                        horizontalDragOffset = 42
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                        horizontalDragOffset = 36
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                             horizontalDragOffset = 0
                             textOpacity = 1.0
                         }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                             isTransitioning = false
                         }
                     }
@@ -239,19 +245,19 @@ public struct PlayerBarView: View {
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.impactOccurred()
                     // Text gleitet in die rechte Fade-Maske und blendet aus
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        horizontalDragOffset = 42
+                    withAnimation(.easeOut(duration: 0.10)) {
+                        horizontalDragOffset = 36
                         textOpacity = 0.0
                     }
                     player.previous(serverURL: serverURL)
                     // Vorheriger Songtext gleitet von links aus der Fade-Maske zur Mitte
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                        horizontalDragOffset = -42
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                        horizontalDragOffset = -36
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                             horizontalDragOffset = 0
                             textOpacity = 1.0
                         }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                             isTransitioning = false
                         }
                     }
