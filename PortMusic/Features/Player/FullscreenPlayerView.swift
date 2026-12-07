@@ -944,11 +944,11 @@ public struct FullscreenPlayerView: View {
         let playStateAnimation: Animation = reduceMotion
             ? .easeOut(duration: 0.16)
             : (player.isPlaying
-                ? .spring(response: 0.46, dampingFraction: 0.76)
-                : .spring(response: 0.42, dampingFraction: 0.94))
-        let playScale: CGFloat = (isLarge && !reduceMotion) ? (player.isPlaying ? 1.0 : 0.84) : 1.0
-        let shadowOpacity: Double = player.isPlaying ? 1.0 : 0.28
-        let pausedReduceMotionOpacity: Double = (isLarge && reduceMotion && !player.isPlaying) ? 0.84 : 1.0
+                ? .spring(response: 0.48, dampingFraction: 0.60)
+                : .spring(response: 0.42, dampingFraction: 0.64))
+        let playScale: CGFloat = (isLarge && !reduceMotion) ? (player.isPlaying ? 1.0 : 0.81) : 1.0
+        let shadowOpacity: Double = player.isPlaying ? 1.0 : 0.26
+        let pausedReduceMotionOpacity: Double = (isLarge && reduceMotion && !player.isPlaying) ? 0.82 : 1.0
 
         return ZStack(alignment: .center) {
             ZStack(alignment: .center) {
