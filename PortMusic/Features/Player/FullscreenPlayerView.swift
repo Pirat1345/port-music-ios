@@ -85,33 +85,16 @@ private extension AnyTransition {
 }
 
 private struct PortAirPlayPickerRepresentable: UIViewRepresentable {
-    func makeCoordinator() -> AirPlayCoordinator {
-        AirPlayCoordinator()
-    }
-
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.backgroundColor = .clear
         picker.tintColor = UIColor.white.withAlphaComponent(0.72)
         picker.activeTintColor = UIColor.white
         picker.prioritizesVideoDevices = false
-        picker.delegate = context.coordinator
         return picker
     }
 
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
-        if uiView.delegate !== context.coordinator {
-            uiView.delegate = context.coordinator
-        }
-    }
-
-    final class AirPlayCoordinator: NSObject, AVRoutePickerViewDelegate {
-        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
-            Task { @MainActor in
-                AudioPlayerManager.shared.refreshNowPlayingForAirPlaySheet()
-            }
-        }
-    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
 private struct PortAirPlayRouteButton: View {

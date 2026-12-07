@@ -142,8 +142,6 @@ public final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Internal Player Properties
     private var avPlayer: AVQueuePlayer? = nil
-    private var nowPlayingSession: MPNowPlayingSession? = nil
-    private var configuredCommandCenters: Set<ObjectIdentifier> = []
     private var timeObserverToken: Any? = nil
     private var itemStatusObserver: NSKeyValueObservation? = nil
     private var itemDurationObserver: NSKeyValueObservation? = nil
@@ -210,7 +208,6 @@ public final class AudioPlayerManager: ObservableObject {
             }
             self.isPlayingOffline = OfflineDownloadManager.shared.localAudioFileURL(for: track.id) != nil
             loadArtwork(from: track.coverUrl)
-            updateNowPlayingInfo()
         }
     }
 
@@ -346,9 +343,6 @@ public final class AudioPlayerManager: ObservableObject {
         itemBufferObserver = nil
         avPlayer?.replaceCurrentItem(with: nil)
         avPlayer = nil
-        nowPlayingSession?.nowPlayingInfoCenter.playbackState = .stopped
-        nowPlayingSession?.nowPlayingInfoCenter.nowPlayingInfo = nil
-        nowPlayingSession = nil
 
         currentTrack = nil
         isPlaying = false
@@ -451,7 +445,7 @@ public final class AudioPlayerManager: ObservableObject {
     private func setupAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+            try session.setCategory(.playback, mode: .default, options: [])
         } catch {
             print("AudioPlayerManager: Audio session configuration error: \(error)")
         }
@@ -461,7 +455,7 @@ public final class AudioPlayerManager: ObservableObject {
         guard force || !hasActivatedAudioSession else { return }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+            try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
             hasActivatedAudioSession = true
         } catch {
@@ -876,7 +870,6 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         clearTrailingQueueItems(except: playerItem)
-        applyExternalMetadata(for: track, to: playerItem)
         observePlayerItem(playerItem)
 
         if let existing = avPlayer {
@@ -888,16 +881,11 @@ public final class AudioPlayerManager: ObservableObject {
                 removeTrailingQueueItems(from: existing)
                 existing.replaceCurrentItem(with: playerItem)
             }
-            if nowPlayingSession == nil {
-                configureNowPlayingSession(for: existing)
-            }
         } else {
             let newPlayer = AVQueuePlayer(playerItem: playerItem)
             newPlayer.automaticallyWaitsToMinimizeStalling = true
             newPlayer.allowsExternalPlayback = true
-            newPlayer.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
             self.avPlayer = newPlayer
-            configureNowPlayingSession(for: newPlayer)
             setupTimeObserver()
         }
 
@@ -909,7 +897,6 @@ public final class AudioPlayerManager: ObservableObject {
             scheduleBufferingIndicatorIfNeeded(for: playerItem)
         }
 
-        activateNowPlayingSessionIfPossible()
         avPlayer?.play()
         self.isPlaying = true
         if var sess = self.activeListenSession, sess.track.id == track.id {
@@ -1094,10 +1081,6 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
         ensureAudioSessionActive(force: true)
-        if let playerSessionPlayer = avPlayer, nowPlayingSession == nil {
-            configureNowPlayingSession(for: playerSessionPlayer)
-        }
-        activateNowPlayingSessionIfPossible()
         player.play()
         self.isPlaying = true
         if var sess = self.activeListenSession, sess.track.id == currentTrack?.id {
@@ -2213,80 +2196,10 @@ public final class AudioPlayerManager: ObservableObject {
         return false
     }
 
-    // MARK: - Lock Screen, Control Center & AirPlay (MPNowPlayingSession + MPNowPlayingInfoCenter)
+    // MARK: - Lock Screen & Control Center (MPNowPlayingInfoCenter)
     private func setupRemoteCommandCenter() {
         UIApplication.shared.beginReceivingRemoteControlEvents()
-        configureRemoteCommandCenter(MPRemoteCommandCenter.shared())
-    }
-
-    private func configureNowPlayingSession(for player: AVQueuePlayer) {
-        let session = MPNowPlayingSession(players: [player])
-        session.automaticallyPublishesNowPlayingInfo = false
-        configureRemoteCommandCenter(session.remoteCommandCenter)
-        // Vermeide konkurrierende Updates zwischen globalem Default-Center und MPNowPlayingSession
-        MPNowPlayingInfoCenter.default().playbackState = .stopped
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        self.nowPlayingSession = session
-    }
-
-    private func activateNowPlayingSessionIfPossible() {
-        guard let session = nowPlayingSession else { return }
-        session.becomeActiveIfPossible { _ in }
-    }
-
-    public func refreshNowPlayingForAirPlaySheet() {
-        guard currentTrack != nil else { return }
-        if isPlaying {
-            ensureAudioSessionActive(force: true)
-        }
-        if let player = avPlayer, nowPlayingSession == nil {
-            configureNowPlayingSession(for: player)
-        }
-        if let item = avPlayer?.currentItem, let track = currentTrack {
-            applyExternalMetadata(for: track, to: item)
-        }
-        activateNowPlayingSessionIfPossible()
-        updateNowPlayingInfo()
-    }
-
-    private func applyExternalMetadata(for track: Track, to item: AVPlayerItem) {
-        var metadata: [AVMetadataItem] = []
-
-        let titleItem = AVMutableMetadataItem()
-        titleItem.identifier = .commonIdentifierTitle
-        titleItem.value = track.title as NSString
-        titleItem.extendedLanguageTag = "und"
-        metadata.append(titleItem)
-
-        let artistItem = AVMutableMetadataItem()
-        artistItem.identifier = .commonIdentifierArtist
-        artistItem.value = track.artist as NSString
-        artistItem.extendedLanguageTag = "und"
-        metadata.append(artistItem)
-
-        if let album = track.album, !album.isEmpty {
-            let albumItem = AVMutableMetadataItem()
-            albumItem.identifier = .commonIdentifierAlbumName
-            albumItem.value = album as NSString
-            albumItem.extendedLanguageTag = "und"
-            metadata.append(albumItem)
-        }
-
-        if let image = nowPlayingArtwork, let jpegData = image.jpegData(compressionQuality: 0.85) {
-            let artItem = AVMutableMetadataItem()
-            artItem.identifier = .commonIdentifierArtwork
-            artItem.value = jpegData as NSData
-            artItem.dataType = "public.jpeg"
-            metadata.append(artItem)
-        }
-
-        item.externalMetadata = metadata
-    }
-
-    private func configureRemoteCommandCenter(_ center: MPRemoteCommandCenter) {
-        let centerId = ObjectIdentifier(center)
-        guard !configuredCommandCenters.contains(centerId) else { return }
-        configuredCommandCenters.insert(centerId)
+        let center = MPRemoteCommandCenter.shared()
 
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
@@ -2341,10 +2254,10 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func updateNowPlayingInfo() {
-        let targetCenter = nowPlayingSession?.nowPlayingInfoCenter ?? MPNowPlayingInfoCenter.default()
+        let center = MPNowPlayingInfoCenter.default()
         guard let track = currentTrack else {
-            targetCenter.playbackState = .stopped
-            targetCenter.nowPlayingInfo = nil
+            center.playbackState = .stopped
+            center.nowPlayingInfo = nil
             return
         }
 
@@ -2393,12 +2306,8 @@ public final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        let playbackState: MPNowPlayingPlaybackState = isPlaying ? .playing : .paused
-        if let item = avPlayer?.currentItem {
-            applyExternalMetadata(for: track, to: item)
-        }
-        targetCenter.nowPlayingInfo = info
-        targetCenter.playbackState = playbackState
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
     }
 
     nonisolated private static func makeBlurredBackdrop(from image: UIImage) -> UIImage? {

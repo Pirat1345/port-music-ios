@@ -35,8 +35,6 @@
 	<array>
 		<string>audio</string>
 	</array>
-	<key>AVInitialRouteSharingPolicy</key>
-	<string>LongFormAudio</string>
 	<key>UIUserInterfaceStyle</key>
 	<string>Dark</string>
 	<key>UIStatusBarStyle</key>
