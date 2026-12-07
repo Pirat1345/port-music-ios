@@ -197,6 +197,7 @@ public final class MusicService {
     private let listeningStatsStorageKey = "port_music_ios_listening_stats_v1"
     private let pendingListeningEventsKeyPrefix = "port_music_ios_pending_events_v1"
     private let listeningStatsLock = NSLock()
+    private let listeningStatsQueue = DispatchQueue(label: "com.portmusic.stats.ledger", qos: .utility)
     private var cachedAnalyticsUserId: String? = nil
     private var isSyncingListeningStats = false
 
@@ -1622,36 +1623,39 @@ public final class MusicService {
             return
         }
 
-        listeningStatsLock.lock()
-        if let uid = userId, !uid.isEmpty {
-            cachedAnalyticsUserId = uid
-        }
-        let targetUid = userId ?? cachedAnalyticsUserId
-        migrateLegacyStatsIntoPendingLocked(userId: targetUid)
-        var pending = loadPendingEventsLocked(userId: targetUid)
+        listeningStatsQueue.async { [weak self] in
+            guard let self else { return }
+            self.listeningStatsLock.lock()
+            if let uid = userId, !uid.isEmpty {
+                self.cachedAnalyticsUserId = uid
+            }
+            let targetUid = userId ?? self.cachedAnalyticsUserId
+            self.migrateLegacyStatsIntoPendingLocked(userId: targetUid)
+            var pending = self.loadPendingEventsLocked(userId: targetUid)
 
-        if let idx = pending.firstIndex(where: { $0.clientEventId == event.clientEventId }) {
-            var existing = pending[idx]
-            existing.listenedSec = max(existing.listenedSec, event.listenedSec)
-            if let nextEnd = event.endedAt {
-                existing.endedAt = max(existing.endedAt ?? nextEnd, nextEnd)
+            if let idx = pending.firstIndex(where: { $0.clientEventId == event.clientEventId }) {
+                var existing = pending[idx]
+                existing.listenedSec = max(existing.listenedSec, event.listenedSec)
+                if let nextEnd = event.endedAt {
+                    existing.endedAt = max(existing.endedAt ?? nextEnd, nextEnd)
+                }
+                if let dur = event.trackDurationSec, dur > 0 {
+                    existing.trackDurationSec = dur
+                }
+                if self.outcomeRank(event.outcome) >= self.outcomeRank(existing.outcome) {
+                    existing.outcome = event.outcome
+                }
+                pending[idx] = existing
+            } else {
+                pending.append(event)
+                if pending.count > 500 {
+                    pending = Array(pending.suffix(500))
+                }
             }
-            if let dur = event.trackDurationSec, dur > 0 {
-                existing.trackDurationSec = dur
-            }
-            if outcomeRank(event.outcome) >= outcomeRank(existing.outcome) {
-                existing.outcome = event.outcome
-            }
-            pending[idx] = existing
-        } else {
-            pending.append(event)
-            if pending.count > 500 {
-                pending = Array(pending.suffix(500))
-            }
+            self.savePendingEventsLocked(pending, userId: targetUid)
+            self.listeningStatsLock.unlock()
+            Task { await self.readCoordinator.invalidateStats() }
         }
-        savePendingEventsLocked(pending, userId: targetUid)
-        listeningStatsLock.unlock()
-        Task { await readCoordinator.invalidateStats() }
     }
 
     public func flushPendingListeningEvents(serverURL: String, token: String?, userId: String? = nil) async {
@@ -1667,23 +1671,37 @@ public final class MusicService {
         guard canGoOnline else { return }
         let targetUid = userId ?? resolvedUid
 
-        listeningStatsLock.lock()
-        if isSyncingListeningStats {
-            listeningStatsLock.unlock()
-            return
+        let snapshot: [ListeningEventPayload]? = await withCheckedContinuation { cont in
+            listeningStatsQueue.async { [weak self] in
+                guard let self else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                self.listeningStatsLock.lock()
+                if self.isSyncingListeningStats {
+                    self.listeningStatsLock.unlock()
+                    cont.resume(returning: nil)
+                    return
+                }
+                if let uid = targetUid, !uid.isEmpty {
+                    self.cachedAnalyticsUserId = uid
+                }
+                self.isSyncingListeningStats = true
+                self.migrateLegacyStatsIntoPendingLocked(userId: targetUid)
+                let snap = self.loadPendingEventsLocked(userId: targetUid)
+                self.listeningStatsLock.unlock()
+                cont.resume(returning: snap)
+            }
         }
-        if let uid = targetUid, !uid.isEmpty {
-            cachedAnalyticsUserId = uid
-        }
-        isSyncingListeningStats = true
-        migrateLegacyStatsIntoPendingLocked(userId: targetUid)
-        let snapshot = loadPendingEventsLocked(userId: targetUid)
-        listeningStatsLock.unlock()
+        guard let snapshot else { return }
 
         defer {
-            listeningStatsLock.lock()
-            isSyncingListeningStats = false
-            listeningStatsLock.unlock()
+            listeningStatsQueue.async { [weak self] in
+                guard let self else { return }
+                self.listeningStatsLock.lock()
+                self.isSyncingListeningStats = false
+                self.listeningStatsLock.unlock()
+            }
         }
 
         guard !snapshot.isEmpty, let url = URL(string: "\(base)/api/stats/events") else {
@@ -1720,14 +1738,23 @@ public final class MusicService {
             }
 
             let acknowledgedIds = Dictionary(uniqueKeysWithValues: batch.map { ($0.clientEventId, $0.listenedSec) })
-            listeningStatsLock.lock()
-            var latest = loadPendingEventsLocked(userId: targetUid)
-            latest.removeAll { item in
-                guard let sentSec = acknowledgedIds[item.clientEventId] else { return false }
-                return item.listenedSec <= sentSec + 0.01
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                listeningStatsQueue.async { [weak self] in
+                    guard let self else {
+                        cont.resume()
+                        return
+                    }
+                    self.listeningStatsLock.lock()
+                    var latest = self.loadPendingEventsLocked(userId: targetUid)
+                    latest.removeAll { item in
+                        guard let sentSec = acknowledgedIds[item.clientEventId] else { return false }
+                        return item.listenedSec <= sentSec + 0.01
+                    }
+                    self.savePendingEventsLocked(latest, userId: targetUid)
+                    self.listeningStatsLock.unlock()
+                    cont.resume()
+                }
             }
-            savePendingEventsLocked(latest, userId: targetUid)
-            listeningStatsLock.unlock()
             await readCoordinator.invalidateStats()
         }
     }

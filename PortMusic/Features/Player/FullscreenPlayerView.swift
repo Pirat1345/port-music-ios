@@ -2,6 +2,88 @@ import SwiftUI
 import MediaPlayer
 import AVKit
 
+private enum PortPlayerHaptics {
+    @MainActor static let light: UIImpactFeedbackGenerator = {
+        let g = UIImpactFeedbackGenerator(style: .light)
+        g.prepare()
+        return g
+    }()
+
+    @MainActor static let medium: UIImpactFeedbackGenerator = {
+        let g = UIImpactFeedbackGenerator(style: .medium)
+        g.prepare()
+        return g
+    }()
+
+    @MainActor static func triggerLight() {
+        light.impactOccurred()
+        light.prepare()
+    }
+
+    @MainActor static func triggerMedium() {
+        medium.impactOccurred()
+        medium.prepare()
+    }
+}
+
+private struct PortTransportButtonStyle: ButtonStyle {
+    var circleSize: CGFloat = 56
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                Circle()
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.16 : 0.0))
+                    .frame(width: circleSize, height: circleSize)
+            )
+            .scaleEffect(configuration.isPressed ? 0.86 : 1.0)
+            .animation(
+                UIAccessibility.isReduceMotionEnabled
+                    ? .easeOut(duration: 0.12)
+                    : .spring(response: 0.22, dampingFraction: 0.72),
+                value: configuration.isPressed
+            )
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed {
+                    PortPlayerHaptics.light.prepare()
+                    PortPlayerHaptics.medium.prepare()
+                }
+            }
+    }
+}
+
+private struct PortTrackSlideModifier: ViewModifier {
+    let offsetX: CGFloat
+    let scale: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offsetX)
+            .scaleEffect(scale)
+            .opacity(opacity)
+    }
+}
+
+private extension AnyTransition {
+    static func portTrackSlide(direction: Int, distance: CGFloat, scale: CGFloat) -> AnyTransition {
+        if UIAccessibility.isReduceMotionEnabled || direction == 0 {
+            return .opacity
+        }
+        let sign: CGFloat = direction >= 0 ? 1.0 : -1.0
+        return .asymmetric(
+            insertion: .modifier(
+                active: PortTrackSlideModifier(offsetX: sign * distance, scale: scale, opacity: 0.0),
+                identity: PortTrackSlideModifier(offsetX: 0, scale: 1.0, opacity: 1.0)
+            ),
+            removal: .modifier(
+                active: PortTrackSlideModifier(offsetX: -sign * distance, scale: scale, opacity: 0.0),
+                identity: PortTrackSlideModifier(offsetX: 0, scale: 1.0, opacity: 1.0)
+            )
+        )
+    }
+}
+
 private struct PortAirPlayPickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
@@ -219,6 +301,7 @@ public struct FullscreenPlayerView: View {
                     height: fullHeight
                 )
                 .equatable()
+                .animation(.easeInOut(duration: 0.40), value: player.currentTrack?.id)
 
                 VStack(spacing: 0) {
                     topBarSection(safeTop: safeTop, fullHeight: fullHeight, isLandscape: isPhoneLandscape)
@@ -270,6 +353,8 @@ public struct FullscreenPlayerView: View {
             }
         }
         .onAppear {
+            PortPlayerHaptics.light.prepare()
+            PortPlayerHaptics.medium.prepare()
             volumeManager.syncVolume()
             self.volume = volumeManager.volume
             if let track = player.currentTrack {
@@ -800,36 +885,50 @@ public struct FullscreenPlayerView: View {
     private func artworkSection(maxSize: CGFloat) -> some View {
         let isLarge = maxSize > 100
         let cornerRadius: CGFloat = isLarge ? 14 : 8
+        let trackKey = player.currentTrack?.id ?? "none"
+        let artworkSpring: Animation = UIAccessibility.isReduceMotionEnabled
+            ? .easeOut(duration: 0.16)
+            : .spring(response: 0.34, dampingFraction: 0.88)
+
         return ZStack(alignment: .center) {
-            if let artwork = player.nowPlayingArtwork {
-                Image(uiImage: artwork)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: maxSize, height: maxSize)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            } else {
-                let offlineCover = player.currentTrack.flatMap { offlineManager.localCoverFileURL(for: $0.id) }
-                let resolved = offlineCover ?? resolveCoverURL(player.currentTrack?.coverUrl, serverURL: serverURL)
-                PortCachedAsyncImage(url: resolved) { image in
-                    image
+            ZStack(alignment: .center) {
+                if let artwork = player.nowPlayingArtwork {
+                    Image(uiImage: artwork)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(width: maxSize, height: maxSize)
                         .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                } placeholder: {
-                    ZStack {
-                        Color.white.opacity(0.08)
-                        Image(systemName: "music.note")
-                            .font(.system(size: isLarge ? 48 : 20))
-                            .foregroundColor(Color.white.opacity(0.35))
+                } else {
+                    let offlineCover = player.currentTrack.flatMap { offlineManager.localCoverFileURL(for: $0.id) }
+                    let resolved = offlineCover ?? resolveCoverURL(player.currentTrack?.coverUrl, serverURL: serverURL)
+                    PortCachedAsyncImage(url: resolved) { image in
+                        image
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: maxSize, height: maxSize)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    } placeholder: {
+                        ZStack {
+                            Color.white.opacity(0.08)
+                            Image(systemName: "music.note")
+                                .font(.system(size: isLarge ? 48 : 20))
+                                .foregroundColor(Color.white.opacity(0.35))
+                        }
+                        .frame(width: maxSize, height: maxSize)
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                     }
-                    .frame(width: maxSize, height: maxSize)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 }
             }
+            .id("artwork_\(trackKey)")
+            .transition(
+                isLarge
+                    ? .portTrackSlide(direction: player.lastTransitionDirection, distance: 30, scale: 0.94)
+                    : .opacity
+            )
         }
+        .animation(artworkSpring, value: trackKey)
         .frame(width: maxSize, height: maxSize)
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -867,12 +966,10 @@ public struct FullscreenPlayerView: View {
                         let dx = val.translation.width
                         let velocityX = val.predictedEndTranslation.width - val.translation.width
                         if dx < -45 || velocityX < -60 {
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.impactOccurred()
+                            PortPlayerHaptics.triggerMedium()
                             player.next(serverURL: serverURL)
                         } else if dx > 45 || velocityX > 60 {
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.impactOccurred()
+                            PortPlayerHaptics.triggerMedium()
                             player.previous(serverURL: serverURL)
                         }
                     }
@@ -887,17 +984,28 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Titel, Interpret, Qualitäts-Chip & Favorit
     public var trackInfoSection: some View {
-        HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(player.currentTrack?.title ?? "Kein Titel")
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundColor(Color.white)
-                    .lineLimit(1)
+        let trackKey = player.currentTrack?.id ?? "none"
+        let metaSpring: Animation = UIAccessibility.isReduceMotionEnabled
+            ? .easeOut(duration: 0.14)
+            : .spring(response: 0.30, dampingFraction: 0.90)
 
-                artistSubtitleButton(fontSize: 16, chevronSize: 11)
+        return HStack(alignment: .center, spacing: 14) {
+            ZStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(player.currentTrack?.title ?? "Kein Titel")
+                        .font(.system(size: 24, weight: .bold))
+                        .tracking(-0.35)
+                        .foregroundColor(Color.white)
+                        .lineLimit(1)
+
+                    artistSubtitleButton(fontSize: 16, chevronSize: 11)
+                }
+                .id("track_meta_\(trackKey)")
+                .transition(.portTrackSlide(direction: player.lastTransitionDirection, distance: 18, scale: 0.98))
             }
-
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .animation(metaSpring, value: trackKey)
 
             // Runde Aktionsbuttons rechts: Favorit & Optionen (Apple Music Kreis-Stil)
             trackActionCircleButtons
@@ -1040,25 +1148,23 @@ public struct FullscreenPlayerView: View {
         let playSize: CGFloat = compact ? 34 : 42
 
         return HStack(spacing: 0) {
-            // 1. Vorheriger Song (|◀◀ wie im Screenshot)
+            // 1. Vorheriger Song (|◀◀ mit Apple-Highlight & Federdruck)
             Button(action: {
-                let generator = UIImpactFeedbackGenerator(style: .light)
-                generator.impactOccurred()
+                PortPlayerHaptics.triggerLight()
                 player.previous(serverURL: serverURL)
             }) {
                 Image(systemName: "backward.fill")
                     .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
+                    .frame(height: 48)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 48 : 56))
 
-            // 2. Play / Pause Haupt-Button (Exakt wie im Screenshot media_1794856506477_d5bf729e.jpg: Weisses Symbol)
+            // 2. Play / Pause Haupt-Button (weicher Symbol-Wechsel + Druckfeedback)
             Button(action: {
-                let generator = UIImpactFeedbackGenerator(style: .medium)
-                generator.impactOccurred()
+                PortPlayerHaptics.triggerMedium()
                 player.togglePlayPause()
             }) {
                 ZStack {
@@ -1066,36 +1172,49 @@ public struct FullscreenPlayerView: View {
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             .scaleEffect(compact ? 1.05 : 1.2)
+                            .transition(.opacity)
                     } else {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: playSize, weight: .bold))
-                            .foregroundColor(.white)
+                        playPauseSymbol(size: playSize, isPlaying: player.isPlaying)
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
+                .animation(.easeOut(duration: 0.16), value: player.isBuffering)
                 .frame(maxWidth: .infinity)
-                .frame(height: 48)
+                .frame(height: 54)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 58 : 68))
 
-            // 3. Nächster Song (▶▶| wie im Screenshot)
+            // 3. Nächster Song (▶▶| mit Apple-Highlight & Federdruck)
             Button(action: {
-                let generator = UIImpactFeedbackGenerator(style: .light)
-                generator.impactOccurred()
+                PortPlayerHaptics.triggerLight()
                 player.next(serverURL: serverURL)
             }) {
                 Image(systemName: "forward.fill")
                     .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
+                    .frame(height: 48)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 48 : 56))
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, compact ? 2 : 4)
+    }
+
+    @ViewBuilder
+    private func playPauseSymbol(size: CGFloat, isPlaying: Bool) -> some View {
+        if #available(iOS 17.0, *) {
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: size, weight: .bold))
+                .foregroundColor(.white)
+                .contentTransition(.symbolEffect(.replace))
+        } else {
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: size, weight: .bold))
+                .foregroundColor(.white)
+        }
     }
 
     // MARK: - Untere Aktionsleiste (Apple Music: Lyrics, AirPlay, Queue)
