@@ -208,6 +208,7 @@ public final class AudioPlayerManager: ObservableObject {
             }
             self.isPlayingOffline = OfflineDownloadManager.shared.localAudioFileURL(for: track.id) != nil
             loadArtwork(from: track.coverUrl)
+            updateNowPlayingInfo()
         }
     }
 
@@ -445,7 +446,7 @@ public final class AudioPlayerManager: ObservableObject {
     private func setupAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         } catch {
             print("AudioPlayerManager: Audio session configuration error: \(error)")
         }
@@ -455,7 +456,7 @@ public final class AudioPlayerManager: ObservableObject {
         guard !hasActivatedAudioSession else { return }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
             try session.setActive(true)
             hasActivatedAudioSession = true
         } catch {
@@ -884,6 +885,7 @@ public final class AudioPlayerManager: ObservableObject {
         } else {
             let newPlayer = AVQueuePlayer(playerItem: playerItem)
             newPlayer.automaticallyWaitsToMinimizeStalling = true
+            newPlayer.allowsExternalPlayback = true
             self.avPlayer = newPlayer
             setupTimeObserver()
         }
@@ -2199,6 +2201,7 @@ public final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Lock Screen & Control Center (MPNowPlayingInfoCenter)
     private func setupRemoteCommandCenter() {
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
 
         center.playCommand.isEnabled = true
@@ -2254,18 +2257,33 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func updateNowPlayingInfo() {
+        let center = MPNowPlayingInfoCenter.default()
         guard let track = currentTrack else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            center.playbackState = .stopped
+            center.nowPlayingInfo = nil
             return
         }
+
+        let liveElapsed: Double = {
+            if let playerSec = avPlayer?.currentTime().seconds, playerSec.isFinite, playerSec >= 0 {
+                return playerSec
+            }
+            return max(0, currentTime)
+        }()
+        let effectiveDuration = max(duration, liveElapsed)
 
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
-            MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: liveElapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
+
+        if !track.isLive && effectiveDuration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = effectiveDuration
+        }
 
         if track.isLive {
             info[MPNowPlayingInfoPropertyIsLiveStream] = true
@@ -2279,7 +2297,8 @@ public final class AudioPlayerManager: ObservableObject {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
 
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
     }
 
     nonisolated private static func makeBlurredBackdrop(from image: UIImage) -> UIImage? {
@@ -2311,8 +2330,10 @@ public final class AudioPlayerManager: ObservableObject {
             self.nowPlayingArtwork = memImg
             if let cachedBlur {
                 self.nowPlayingBlurredBackdrop = cachedBlur
+                self.updateNowPlayingInfo()
                 return
             }
+            self.updateNowPlayingInfo()
             Task.detached(priority: .userInitiated) { [weak self] in
                 guard let blurred = Self.makeBlurredBackdrop(from: memImg) else { return }
                 await MainActor.run {

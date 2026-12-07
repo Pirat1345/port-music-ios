@@ -7,6 +7,7 @@ public struct PortAlbumCard: View {
     public let serverURL: String
     public let rank: Int?
     public let isPlaying: Bool
+    public let trackId: String?
     public let onTap: (() -> Void)?
     public let onPlay: (() -> Void)?
 
@@ -18,6 +19,7 @@ public struct PortAlbumCard: View {
         serverURL: String = "",
         rank: Int? = nil,
         isPlaying: Bool = false,
+        trackId: String? = nil,
         onPlay: @escaping () -> Void
     ) {
         self.title = title
@@ -26,6 +28,7 @@ public struct PortAlbumCard: View {
         self.serverURL = serverURL
         self.rank = rank
         self.isPlaying = isPlaying
+        self.trackId = trackId
         self.onTap = onPlay
         self.onPlay = onPlay
     }
@@ -38,6 +41,7 @@ public struct PortAlbumCard: View {
         serverURL: String = "",
         rank: Int? = nil,
         isPlaying: Bool = false,
+        trackId: String? = nil,
         onTap: (() -> Void)? = nil,
         onPlay: (() -> Void)? = nil
     ) {
@@ -47,6 +51,7 @@ public struct PortAlbumCard: View {
         self.serverURL = serverURL
         self.rank = rank
         self.isPlaying = isPlaying
+        self.trackId = trackId
         self.onTap = onTap
         self.onPlay = onPlay
     }
@@ -57,7 +62,8 @@ public struct PortAlbumCard: View {
                 PortCoverImage(
                     coverUrl: coverUrl,
                     serverURL: serverURL,
-                    placeholderIcon: "opticaldisc"
+                    placeholderIcon: "opticaldisc",
+                    trackId: trackId
                 )
                 .frame(width: 155, height: 155)
                 .clipShape(RoundedRectangle(cornerRadius: 16))

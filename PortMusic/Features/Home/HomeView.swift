@@ -611,7 +611,8 @@ public struct HomeView: View {
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,
@@ -690,7 +691,8 @@ public struct HomeView: View {
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,
@@ -725,7 +727,8 @@ public struct HomeView: View {
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,
@@ -758,7 +761,8 @@ public struct HomeView: View {
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,
@@ -791,7 +795,8 @@ public struct HomeView: View {
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,
@@ -824,7 +829,8 @@ public struct HomeView: View {
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,
@@ -985,7 +991,8 @@ public struct HomeView: View {
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
                         rank: rankNum,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,
@@ -1021,7 +1028,8 @@ public struct HomeView: View {
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
                         rank: rankNum,
-                        isPlaying: isCurrentPlaying
+                        isPlaying: isCurrentPlaying,
+                        trackId: track.id
                     ) {
                         playTrackWithFullQueue(
                             track,

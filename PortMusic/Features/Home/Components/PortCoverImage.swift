@@ -522,6 +522,8 @@ public struct PortCoverImage: View {
     public let placeholderIcon: String
     public let trackId: String?
 
+    @State private var embeddedFallbackImage: UIImage? = nil
+
     public init(
         coverUrl: String?,
         serverURL: String,
@@ -537,17 +539,47 @@ public struct PortCoverImage: View {
     public var body: some View {
         let offlineCoverURL = trackId.flatMap { OfflineDownloadManager.shared.localCoverFileURL(for: $0) }
         let resolved = offlineCoverURL ?? resolveCoverURL(coverUrl, serverURL: serverURL)
-        PortCachedAsyncImage(url: resolved) { image in
-            image
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-        } placeholder: {
-            ZStack {
-                Color(hex: "#161618")
-                Image(systemName: placeholderIcon)
-                    .font(.system(size: 26))
-                    .foregroundColor(Color.white.opacity(0.25))
+        Group {
+            if let resolved {
+                PortCachedAsyncImage(url: resolved) { image in
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } placeholder: {
+                    coverPlaceholder
+                }
+            } else if let embeddedFallbackImage {
+                Image(uiImage: embeddedFallbackImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                coverPlaceholder
             }
+        }
+        .task(id: "\(trackId ?? "")|\(resolved?.absoluteString ?? "")") {
+            guard resolved == nil,
+                  let tid = trackId,
+                  !tid.isEmpty,
+                  OfflineDownloadManager.shared.localAudioFileURL(for: tid) != nil else {
+                if embeddedFallbackImage != nil {
+                    embeddedFallbackImage = nil
+                }
+                return
+            }
+            if let extracted = await OfflineDownloadManager.shared.extractAndCacheArtwork(for: tid) {
+                if !Task.isCancelled {
+                    embeddedFallbackImage = extracted
+                }
+            }
+        }
+    }
+
+    private var coverPlaceholder: some View {
+        ZStack {
+            Color(hex: "#161618")
+            Image(systemName: placeholderIcon)
+                .font(.system(size: 26))
+                .foregroundColor(Color.white.opacity(0.25))
         }
     }
 }
