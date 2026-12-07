@@ -175,6 +175,7 @@ public final class OfflineDownloadManager: ObservableObject {
         loadManifest()
         loadPlaylistMetas()
         Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
             await repairMissingCoversIfNeeded()
         }
     }
@@ -196,12 +197,11 @@ public final class OfflineDownloadManager: ObservableObject {
         for (id, record) in decoded {
             let fileURL = tracksDirectoryURL.appendingPathComponent(record.localFileName)
             if FileManager.default.fileExists(atPath: fileURL.path) {
-                // Pruefe ob Cover-Datei wirklich noch ein gueltiges Bild ist
+                // Pruefe nur Dateipraesenz beim synchronen App-Start (keine UIImage-Dekodierung auf dem Main-Thread!)
                 var cleanCoverName = record.localCoverFileName
                 if let cov = cleanCoverName {
                     let covURL = coversDirectoryURL.appendingPathComponent(cov)
-                    if !FileManager.default.fileExists(atPath: covURL.path) || UIImage(contentsOfFile: covURL.path) == nil {
-                        try? FileManager.default.removeItem(at: covURL)
+                    if !FileManager.default.fileExists(atPath: covURL.path) {
                         cleanCoverName = nil
                     }
                 }
@@ -1124,7 +1124,7 @@ public final class OfflineDownloadManager: ObservableObject {
         let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard !base.isEmpty, SessionManager.shared.allowsOnlineRequests else { return }
 
-        let missingRecords = records.values.filter { localLyrics(for: $0.track.id) == nil }
+        let missingRecords = records.values.filter { localLyricsFileURL(for: $0.track.id) == nil }
         guard !missingRecords.isEmpty else { return }
 
         for rec in missingRecords {

@@ -22,7 +22,6 @@ public struct PlayerBarView: View {
     @State private var touchStartTime: Date? = nil
     @State private var longPressWorkItem: DispatchWorkItem? = nil
     @State private var didTriggerLongPress: Bool = false
-    @State private var isPressed: Bool = false
 
     public init(
         serverURL: String,
@@ -104,8 +103,6 @@ public struct PlayerBarView: View {
             .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
             .contentShape(Capsule())
             .portLiquidGlassCapsule(interactive: true, enabled: useLiquidGlass)
-            .scaleEffect(isPressed ? 0.97 : 1.0)
-            .animation(.easeOut(duration: 0.10), value: isPressed)
             .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isInline)
         }
     }
@@ -123,7 +120,6 @@ public struct PlayerBarView: View {
                 if touchStartTime == nil {
                     touchStartTime = Date()
                     didTriggerLongPress = false
-                    isPressed = true
 
                     // Timer für langes Drücken (0.38s)
                     let workItem = DispatchWorkItem { [onLongPress] in
@@ -146,7 +142,6 @@ public struct PlayerBarView: View {
 
                 if distance > 14 {
                     hasSwiped = true
-                    if isPressed { isPressed = false }
                 }
 
                 // Richtungssperre: Nach 14 Punkten feststellen, ob der Zug horizontal erfolgt
@@ -169,7 +164,6 @@ public struct PlayerBarView: View {
                 // Laufenden Timer verwerfen
                 longPressWorkItem?.cancel()
                 longPressWorkItem = nil
-                isPressed = false
 
                 guard !isTransitioning else {
                     touchStartTime = nil

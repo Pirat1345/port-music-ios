@@ -215,7 +215,7 @@ public struct MainTabView: View {
                                     availableWidth: max(320, desktopContentWidth - 40),
                                     onOpenFullscreen: { panel in
                                         fullscreenInitialSidePanel = panel
-                                        withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.92)) {
+                                        withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.16) : .spring(response: 0.28, dampingFraction: 0.92)) {
                                             showFullscreenPlayer = true
                                         }
                                     },
@@ -225,10 +225,8 @@ public struct MainTabView: View {
                                 )
                                 .padding(.horizontal, 20)
                                 .padding(.bottom, max(rootGeo.safeAreaInsets.bottom, 14))
-                                .scaleEffect(showFullscreenPlayer ? 0.96 : 1.0, anchor: .bottom)
-                                .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
+                                .opacity(isKeyboardVisible ? 0.0 : 1.0)
                                 .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
-                                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
                                 .zIndex(50)
                             }
                         }
@@ -310,12 +308,11 @@ public struct MainTabView: View {
                             landscapeSideInsets: landscapeSideInsets,
                             isPad: isPad
                         )
-                        .opacity((isKeyboardVisible || showFullscreenPlayer) ? 0.0 : 1.0)
+                        .opacity(isKeyboardVisible ? 0.0 : 1.0)
                         .allowsHitTesting(!isKeyboardVisible && !showFullscreenPlayer)
                         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: customTabsRaw)
                         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: separateLastTab)
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
-                        .animation(.easeOut(duration: 0.16), value: showFullscreenPlayer)
                         .zIndex(45)
                     }
 
@@ -399,7 +396,7 @@ public struct MainTabView: View {
                                     inlineHeightOverride: compactCircleSide,
                                     onOpenFullscreen: {
                                         fullscreenInitialSidePanel = .none
-                                        withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.92)) {
+                                        withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.16) : .spring(response: 0.28, dampingFraction: 0.92)) {
                                             showFullscreenPlayer = true
                                         }
                                     },
@@ -410,20 +407,6 @@ public struct MainTabView: View {
                                 )
                                 .frame(maxWidth: .infinity)
                                 .portGlassEffectID("bottom_mini_player", in: bottomGlassNamespace)
-                                .contextMenu {
-                                    Button(action: {
-                                        showUserProfileSheet = false
-                                        showNavbarSettings = true
-                                    }) {
-                                        Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
-                                    }
-                                    Button(action: { scrollMinimizeEnabled.toggle() }) {
-                                        Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
-                                    }
-                                    Button(action: { showUserProfileSheet = true }) {
-                                        Label("Benutzerprofil", systemImage: "person.crop.circle")
-                                    }
-                                }
                             } else if effectiveIsMinimized {
                                 Spacer()
                             }
@@ -472,11 +455,9 @@ public struct MainTabView: View {
                         .padding(.trailing, max(baseHorizontalInset, landscapeSideInsets.trailing))
                         .padding(.bottom, bottomPaddingAboveSafeArea)
                         .offset(y: bottomSafeAreaOverlapY)
-                        .scaleEffect(showFullscreenPlayer ? 0.94 : 1.0, anchor: .bottom)
-                        .opacity((showFullscreenPlayer || isKeyboardVisible) ? 0.0 : 1.0)
+                        .opacity(isKeyboardVisible ? 0.0 : 1.0)
                         .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
                         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: effectiveIsMinimized)
-                        .animation(.spring(response: 0.30, dampingFraction: 0.88), value: showFullscreenPlayer)
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
                     }
                 }
@@ -487,7 +468,7 @@ public struct MainTabView: View {
                         serverURL: serverURL,
                         initialSidePanel: fullscreenInitialSidePanel,
                         onClose: {
-                            withAnimation(.easeOut(duration: 0.14)) {
+                            withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.14) : .easeOut(duration: 0.20)) {
                                 showFullscreenPlayer = false
                                 fullscreenInitialSidePanel = .none
                             }
@@ -497,12 +478,7 @@ public struct MainTabView: View {
                     .transition(
                         UIAccessibility.isReduceMotionEnabled
                             ? .opacity
-                            : .asymmetric(
-                                insertion: .move(edge: .bottom)
-                                    .combined(with: .scale(scale: 0.96, anchor: .bottom))
-                                    .combined(with: .opacity),
-                                removal: .opacity
-                            )
+                            : .move(edge: .bottom)
                     )
                     .zIndex(999)
                 }
@@ -571,9 +547,11 @@ public struct MainTabView: View {
         .preferredColorScheme(.dark)
         .tint(.white)
         .task {
-            await AudioPlayerManager.shared.syncLastPlayedFromServerIfNeeded(serverURL: serverURL, token: SessionManager.shared.currentToken)
-            await SessionManager.shared.refreshUserProfile()
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            let tok = SessionManager.shared.currentToken
+            async let syncLast: Void = AudioPlayerManager.shared.syncLastPlayedFromServerIfNeeded(serverURL: serverURL, token: tok)
+            async let refreshUser: Void = SessionManager.shared.refreshUserProfile()
+            _ = await (syncLast, refreshUser)
+            try? await Task.sleep(nanoseconds: 800_000_000)
             _ = SystemVolumeManager.shared
         }
         .onReceive(NotificationCenter.default.publisher(for: .portMusicNavigateToArtist)) { notif in
@@ -958,13 +936,17 @@ struct TabBarLongPressModifier: UIViewRepresentable {
     func updateUIView(_ uiView: TabBarAttacherView, context: Context) {
         uiView.onLongPress = onLongPress
         uiView.onTabBarMetricsMeasured = onTabBarMetricsMeasured
-        uiView.ensureAttached()
+        if uiView.lastTabsKey != tabsKey {
+            uiView.lastTabsKey = tabsKey
+            uiView.ensureAttached()
+        }
     }
 }
 
 final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
     var onLongPress: (() -> Void)?
     var onTabBarMetricsMeasured: ((MeasuredTabBarMetrics) -> Void)?
+    var lastTabsKey: String = ""
     private weak var attachedTabBar: UITabBar?
     private weak var activeRecognizer: TabBarCustomLongPressRecognizer?
     private var lastReportedMetrics: MeasuredTabBarMetrics = .zero
@@ -1028,6 +1010,14 @@ final class TabBarAttacherView: UIView, UIGestureRecognizerDelegate {
     }
 
     func ensureAttached() {
+        if let active = activeRecognizer,
+           let tb = attachedTabBar,
+           active.view === tb,
+           tb.window != nil,
+           tb.gestureRecognizers?.contains(active) == true {
+            return
+        }
+
         guard let tabBar = findCurrentTabBar() else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.ensureAttached()

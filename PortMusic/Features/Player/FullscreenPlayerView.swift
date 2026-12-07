@@ -115,19 +115,31 @@ public struct FullscreenPlayerView: View {
         let bottom: CGFloat
     }
 
+    private static var cachedKeyWindowInsets: UIEdgeInsets?
+
+    private static func resolveKeyWindowInsets() -> UIEdgeInsets {
+        if let cached = cachedKeyWindowInsets, cached.top > 0 || cached.bottom > 0 {
+            return cached
+        }
+        let windowScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive })
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = windowScene?.windows.first(where: { $0.isKeyWindow }) ?? windowScene?.windows.first
+        let insets = window?.safeAreaInsets ?? .zero
+        if insets.top > 0 || insets.bottom > 0 {
+            cachedKeyWindowInsets = insets
+        }
+        return insets
+    }
+
     private func resolveHardwareSafeInsets(
         geo: GeometryProxy,
         fullWidth: CGFloat,
         fullHeight: CGFloat,
         isLandscape: Bool
     ) -> HardwareSafeInsets {
-        let windowScene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first(where: { $0.activationState == .foregroundActive })
-            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-
-        let window = windowScene?.windows.first(where: { $0.isKeyWindow }) ?? windowScene?.windows.first
-        let raw = window?.safeAreaInsets ?? .zero
+        let raw = Self.resolveKeyWindowInsets()
 
         var left = max(geo.safeAreaInsets.leading, raw.left)
         var right = max(geo.safeAreaInsets.trailing, raw.right)
@@ -140,12 +152,13 @@ public struct FullscreenPlayerView: View {
             let isModernCutoutScreen = (longSide / shortSide) >= 1.95
             if isModernCutoutScreen {
                 if left == 0 && right == 0 {
-                    switch windowScene?.interfaceOrientation {
+                    let orientation = UIApplication.shared.connectedScenes
+                        .compactMap { ($0 as? UIWindowScene)?.interfaceOrientation }
+                        .first
+                    switch orientation {
                     case .landscapeRight:
-                        // Dynamic Island / Notch ist auf der linken Seite
                         left = 64
                     case .landscapeLeft:
-                        // Dynamic Island / Notch ist auf der rechten Seite
                         right = 64
                     default:
                         left = 64
@@ -322,13 +335,8 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Safe Area Hilfswert
     private var deviceSafeTop: CGFloat {
-        if let windowScene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive }) ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
-           let window = windowScene.windows.first(where: { $0.isKeyWindow }) ?? windowScene.windows.first {
-            let top = window.safeAreaInsets.top
-            if top > 0 { return top }
-        }
+        let top = Self.resolveKeyWindowInsets().top
+        if top > 0 { return top }
         let isPad = (UIDevice.current.userInterfaceIdiom == .pad)
         return isPad ? 24 : 50
     }
@@ -827,11 +835,17 @@ public struct FullscreenPlayerView: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
         )
-        .shadow(
-            color: Color.black.opacity(player.isPlaying ? 0.45 : 0.20),
-            radius: isLarge ? (player.isPlaying ? 24 : 10) : 4,
-            y: isLarge ? (player.isPlaying ? 12 : 5) : 2
-        )
+        .background {
+            if isLarge {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.black.opacity(0.01))
+                    .shadow(
+                        color: Color.black.opacity(player.isPlaying ? 0.36 : 0.16),
+                        radius: player.isPlaying ? 14 : 6,
+                        y: player.isPlaying ? 8 : 3
+                    )
+            }
+        }
         .scaleEffect(isLarge ? (player.isPlaying ? 1.0 : 0.88) : 1.0)
         .animation(.spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
         .offset(x: isLarge ? artworkDragOffset : 0)
@@ -1516,9 +1530,6 @@ private struct FullscreenBackgroundLayer: View, Equatable {
     }
 
     var body: some View {
-        let lowW = max(1, width * 0.25)
-        let lowH = max(1, height * 0.25)
-
         ZStack {
             Color(hex: "#121215")
                 .frame(width: width, height: height)
@@ -1535,19 +1546,15 @@ private struct FullscreenBackgroundLayer: View, Equatable {
                         Image(uiImage: artwork)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: lowW, height: lowH)
-                            .blur(radius: 16)
-                            .opacity(0.56)
-                            .scaleEffect(4.6)
+                            .frame(width: width, height: height)
+                            .opacity(0.24)
                     } else {
                         PortCachedAsyncImage(url: coverURL) { image in
                             image
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: lowW, height: lowH)
-                                .blur(radius: 16)
-                                .opacity(0.56)
-                                .scaleEffect(4.6)
+                                .frame(width: width, height: height)
+                                .opacity(0.24)
                         } placeholder: {
                             Color.clear
                         }
@@ -1622,7 +1629,7 @@ private struct DraggablePlayerSheet<Content: View>: View {
 
             content
                 .frame(width: fullWidth, height: fullHeight)
-                .clipShape(RoundedRectangle(cornerRadius: isActivelyPulled ? 40.0 : 0.0, style: .continuous))
+                .modifier(ConditionalDragCornerRadiusModifier(active: isActivelyPulled, radius: 40.0))
                 .offset(y: max(0.0, dragOffset))
         }
         .frame(width: fullWidth, height: fullHeight)
@@ -1687,6 +1694,19 @@ private struct DraggablePlayerSheet<Content: View>: View {
             isDismissing = false
             axisLock = .undecided
             anchorOffsetY = 0.0
+        }
+    }
+}
+
+private struct ConditionalDragCornerRadiusModifier: ViewModifier {
+    let active: Bool
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        if active {
+            content.clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            content
         }
     }
 }

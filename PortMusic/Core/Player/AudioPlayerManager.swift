@@ -19,12 +19,25 @@ public final class AudioPlayerPresence: ObservableObject {
     public static let shared = AudioPlayerPresence()
 
     @Published public private(set) var hasActiveTrack: Bool = false
+    @Published public private(set) var activeTrackId: String? = nil
+    @Published public private(set) var isPlaying: Bool = false
 
     private init() {}
 
-    fileprivate func update(hasTrack: Bool) {
-        if hasActiveTrack != hasTrack {
-            hasActiveTrack = hasTrack
+    fileprivate func updateTrack(_ track: Track?) {
+        let nextHas = (track != nil)
+        let nextId = track?.id
+        if hasActiveTrack != nextHas {
+            hasActiveTrack = nextHas
+        }
+        if activeTrackId != nextId {
+            activeTrackId = nextId
+        }
+    }
+
+    fileprivate func updateIsPlaying(_ playing: Bool) {
+        if isPlaying != playing {
+            isPlaying = playing
         }
     }
 }
@@ -36,10 +49,14 @@ public final class AudioPlayerManager: ObservableObject {
     // MARK: - Reactive State (Non-High-Frequency)
     @Published public private(set) var currentTrack: Track? = nil {
         didSet {
-            AudioPlayerPresence.shared.update(hasTrack: currentTrack != nil)
+            AudioPlayerPresence.shared.updateTrack(currentTrack)
         }
     }
-    @Published public private(set) var isPlaying: Bool = false
+    @Published public private(set) var isPlaying: Bool = false {
+        didSet {
+            AudioPlayerPresence.shared.updateIsPlaying(isPlaying)
+        }
+    }
     @Published public private(set) var isBuffering: Bool = false
     @Published public private(set) var isPlayingOffline: Bool = false
     @Published public private(set) var duration: Double = 0.0
@@ -124,6 +141,7 @@ public final class AudioPlayerManager: ObservableObject {
     private var itemBufferObserver: NSKeyValueObservation? = nil
     @Published public private(set) var nowPlayingArtwork: UIImage? = nil
     @Published public private(set) var nowPlayingBlurredBackdrop: UIImage? = nil
+    private var hasActivatedAudioSession: Bool = false
 
     public func setVolume(_ volume: Float) {
         avPlayer?.volume = max(0.0, min(1.0, volume))
@@ -417,9 +435,20 @@ public final class AudioPlayerManager: ObservableObject {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true)
         } catch {
             print("AudioPlayerManager: Audio session configuration error: \(error)")
+        }
+    }
+
+    private func ensureAudioSessionActive() {
+        guard !hasActivatedAudioSession else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+            hasActivatedAudioSession = true
+        } catch {
+            print("AudioPlayerManager: Audio session activation error: \(error)")
         }
     }
 
@@ -630,6 +659,7 @@ public final class AudioPlayerManager: ObservableObject {
         sourceContext: String? = nil,
         queueId: String? = nil
     ) {
+        ensureAudioSessionActive()
         if let sUrl = serverURL, !sUrl.isEmpty {
             self.currentServerURL = sUrl
         }
@@ -1022,6 +1052,7 @@ public final class AudioPlayerManager: ObservableObject {
             }
             return
         }
+        ensureAudioSessionActive()
         player.play()
         self.isPlaying = true
         if var sess = self.activeListenSession, sess.track.id == currentTrack?.id {
@@ -2170,7 +2201,7 @@ public final class AudioPlayerManager: ObservableObject {
 
         Task {
             if let image = await PortImageCache.shared.loadImage(for: url) {
-                let blurred = await Task.detached(priority: .utility) {
+                let blurred = await Task.detached(priority: .userInitiated) {
                     Self.makeBlurredBackdrop(from: image)
                 }.value
                 await MainActor.run {

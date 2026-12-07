@@ -435,11 +435,18 @@ public final class SessionManager: ObservableObject {
         }
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self, self.allowsOnlineRequests else { return }
-            await MusicService.shared.syncListeningStatsWithServer(serverURL: serverURL, token: token)
-            let syncedHistory = await MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
+            async let statsUpload: Void = MusicService.shared.syncListeningStatsWithServer(serverURL: serverURL, token: token)
+            async let favUpload: Void = FavoritesManager.shared.syncPendingWithServer(serverURL: serverURL, token: token)
+            _ = await (statsUpload, favUpload)
+
+            async let historyTask = MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
+            async let favsTask = MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
+            let (syncedHistory, syncedFavorites) = await (historyTask, favsTask)
             AudioPlayerManager.shared.mergeServerHistory(syncedHistory)
-            await FavoritesManager.shared.syncPendingWithServer(serverURL: serverURL, token: token)
-            let syncedFavorites = await MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
+
+            // Hintergrund-Reparaturen leicht verzoegern, damit Home-Discovery beim Start Vorrang hat
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, self.allowsOnlineRequests else { return }
             if self.allowsDownloads {
                 await OfflineDownloadManager.shared.syncSavedPlaylistsOnReconnect(
                     serverURL: serverURL,

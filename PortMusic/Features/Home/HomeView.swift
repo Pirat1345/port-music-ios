@@ -9,9 +9,22 @@ public struct HomeView: View {
     @Environment(\.portExtraTopInset) private var extraTopInset
     @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
 
-    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var playerPresence = AudioPlayerPresence.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
+
+    private var player: AudioPlayerManager { AudioPlayerManager.shared }
+
+    private struct HomeSnapshotPayload: Codable {
+        let discovery: DiscoveryHomeResponse
+        let favorites: [Track]
+        let playlists: [DiscoveryPlaylist]
+        let recommendedTracks: [Track]
+        let spotlightArtist: String?
+        let spotlightTracks: [Track]
+        let radarTracks: [Track]
+    }
+    private static let snapshotIOQueue = DispatchQueue(label: "com.portmusic.home.snapshot", qos: .userInitiated)
 
     private var isPhoneLandscape: Bool {
         UIDevice.current.userInterfaceIdiom != .pad && verticalSizeClass == .compact
@@ -92,12 +105,19 @@ public struct HomeView: View {
             .ignoresSafeArea(edges: .bottom)
         }
         .task {
+            if discovery == nil {
+                await loadCachedSnapshotIfAvailable()
+            }
             guard sessionManager.allowsOnlineRequests else {
                 isLoading = false
                 return
             }
-            if discovery == nil {
-                await loadHomeData()
+            if discovery == nil || !isLoadHomeRunning {
+                if discovery == nil {
+                    await loadHomeData()
+                } else {
+                    await loadHomeData(forceRefresh: false)
+                }
             } else {
                 let token = SessionManager.shared.currentToken
                 let historyRes = await MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
@@ -550,7 +570,7 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(picks) { pick in
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == pick.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == pick.id
                     PortPosterCard(
                         title: pick.title,
                         subtitle: pick.subtitle,
@@ -585,7 +605,7 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
@@ -664,7 +684,7 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(shelf.tracks.prefix(16)) { track in
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
@@ -699,7 +719,7 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(14)) { track in
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
@@ -732,7 +752,7 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
@@ -765,7 +785,7 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
@@ -798,7 +818,7 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
@@ -957,7 +977,7 @@ public struct HomeView: View {
             PortShelfContainer {
                 ForEach(Array(tracks.prefix(16).enumerated()), id: \.element.id) { index, item in
                     let track = item.toTrack()
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     let rankNum = item.rank ?? (index + 1)
                     PortTrackCard(
                         title: track.title,
@@ -993,7 +1013,7 @@ public struct HomeView: View {
             PortShelfContainer {
                 ForEach(Array(tracks.prefix(25).enumerated()), id: \.element.id) { index, item in
                     let track = item.toTrack()
-                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     let rankNum = item.rank ?? (index + 1)
                     PortAlbumCard(
                         title: track.title,
@@ -1696,7 +1716,9 @@ public struct HomeView: View {
             MusicService.shared.invalidateStartupReadCaches()
         }
 
-        isLoading = true
+        if discovery == nil {
+            isLoading = true
+        }
         errorMessage = nil
 
         let loadSalt = UInt64.random(in: 0...UInt64.max)
@@ -1744,6 +1766,14 @@ public struct HomeView: View {
                 salt: loadSalt,
                 token: token
             )
+            persistHomeSnapshot(
+                discovery: response,
+                favorites: favsRes,
+                playlists: plsRes,
+                recommended: self.recommendedTracks,
+                spotlight: self.topArtistSpotlight,
+                radar: self.radarTracks
+            )
         } else {
             await MainActor.run {
                 SessionManager.shared.reportSuspectedConnectionFailure()
@@ -1779,16 +1809,19 @@ public struct HomeView: View {
             .sorted { $0.count > $1.count }
             .map { $0.display }
 
-        // 1. Personalisierte Empfehlungen (/api/discovery/recommendations — wechselnder qualifizierter Seed)
+        // 1 & 2. Empfehlungen + Top-Künstler-Details parallel laden (kein serieller Waterfall)
         let qualifiedHistory = !recentHistory.isEmpty ? recentHistory : player.recentTracks
         let seedTrack = qualifiedHistory.prefix(12).randomElement()
             ?? favorites.randomElement()
             ?? discovery.trendingEverywhere?.randomElement()?.toTrack()
-        var recResults: [Track] = []
-        if let seed = seedTrack {
+        let currentYear = Calendar.current.component(.year, from: Date())
+        let targetArtists = Array(topArtists.prefix(3).enumerated())
+
+        async let recTask: [Track] = {
+            guard let seed = seedTrack else { return [] }
             let extraArtists = Array(topArtists.shuffled().prefix(4))
             let extraTitles = Array(qualifiedHistory.shuffled().prefix(3).map(\.title))
-            recResults = await MusicService.shared.fetchRecommendations(
+            return await MusicService.shared.fetchRecommendations(
                 trackId: seed.id,
                 artist: seed.artist.isEmpty ? (extraArtists.first ?? "") : seed.artist,
                 title: seed.title,
@@ -1797,34 +1830,35 @@ public struct HomeView: View {
                 serverURL: serverURL,
                 token: token
             )
-        }
+        }()
 
-        // 2. Top-Künstler Deep Cuts & Release Radar (parallel + In-Memory-Cache für Artist & Album)
+        async let artistsTask: [(Int, DiscoveryArtistDetailData)] = {
+            var collected: [(Int, DiscoveryArtistDetailData)] = []
+            await withTaskGroup(of: (Int, DiscoveryArtistDetailData?).self) { group in
+                for (idx, artistName) in targetArtists {
+                    group.addTask {
+                        let detail = await MusicService.shared.fetchArtist(
+                            name: artistName,
+                            serverURL: serverURL,
+                            token: token,
+                            useMemoryCache: true
+                        )
+                        return (idx, detail)
+                    }
+                }
+                for await (idx, detail) in group {
+                    if let detail {
+                        collected.append((idx, detail))
+                    }
+                }
+            }
+            collected.sort { $0.0 < $1.0 }
+            return collected
+        }()
+
         var spotlightResult: (name: String, tracks: [Track])? = nil
         var radarCandidates: [(item: DiscoveryArtistAlbumItem, fallbackArtistPic: String?)] = []
-        let currentYear = Calendar.current.component(.year, from: Date())
-        let targetArtists = Array(topArtists.prefix(3).enumerated())
-
-        var fetchedArtistsByIndex: [(Int, DiscoveryArtistDetailData)] = []
-        await withTaskGroup(of: (Int, DiscoveryArtistDetailData?).self) { group in
-            for (idx, artistName) in targetArtists {
-                group.addTask {
-                    let detail = await MusicService.shared.fetchArtist(
-                        name: artistName,
-                        serverURL: serverURL,
-                        token: token,
-                        useMemoryCache: true
-                    )
-                    return (idx, detail)
-                }
-            }
-            for await (idx, detail) in group {
-                if let detail {
-                    fetchedArtistsByIndex.append((idx, detail))
-                }
-            }
-        }
-        fetchedArtistsByIndex.sort { $0.0 < $1.0 }
+        let (recResults, fetchedArtistsByIndex) = await (recTask, artistsTask)
 
         for (idx, detail) in fetchedArtistsByIndex {
             if idx == 0 && !detail.topTracks.isEmpty {
@@ -1887,21 +1921,84 @@ public struct HomeView: View {
             return
         }
         var rawUrls: [String?] = []
-        res.topPicks?.forEach { rawUrls.append($0.cover) }
-        res.personalShelves?.forEach { shelf in
-            shelf.tracks.prefix(10).forEach { rawUrls.append($0.cover) }
-        }
-        res.trendingEverywhere?.forEach { rawUrls.append($0.cover) }
-        res.todaysTopHits?.forEach { rawUrls.append($0.cover) }
-        res.top100Global?.forEach { rawUrls.append($0.cover) }
-        res.topAlbums?.forEach { rawUrls.append($0.cover) }
-        res.newMusic?.forEach { rawUrls.append($0.cover) }
-        res.topPlaylists?.forEach { rawUrls.append($0.cover) }
-        res.trendingArtists?.forEach { rawUrls.append($0.picture) }
-        res.trendingAlbums?.forEach { rawUrls.append($0.cover) }
-        res.moodsAndGenres?.forEach { rawUrls.append($0.cover) }
+        res.topPicks?.prefix(8).forEach { rawUrls.append($0.cover) }
+        res.personalShelves?.first?.tracks.prefix(6).forEach { rawUrls.append($0.cover) }
+        res.trendingEverywhere?.prefix(6).forEach { rawUrls.append($0.cover) }
+        res.todaysTopHits?.prefix(6).forEach { rawUrls.append($0.cover) }
 
-        let resolved = rawUrls.compactMap { resolveCoverURL($0, serverURL: serverURL) }
-        PortImageCache.shared.prefetch(urls: resolved)
+        let resolved = Array(rawUrls.compactMap { resolveCoverURL($0, serverURL: serverURL) }.prefix(16))
+        guard !resolved.isEmpty else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            PortImageCache.shared.prefetch(urls: resolved)
+        }
+    }
+
+    private static func homeSnapshotFileURL(serverURL: String) -> URL? {
+        guard let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let cleaned = serverURL
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        return cachesDir.appendingPathComponent("port_home_snapshot_\(cleaned).json")
+    }
+
+    private func loadCachedSnapshotIfAvailable() async {
+        guard let fileURL = Self.homeSnapshotFileURL(serverURL: serverURL) else { return }
+        let snapshot: HomeSnapshotPayload? = await withCheckedContinuation { cont in
+            Self.snapshotIOQueue.async {
+                guard let data = try? Data(contentsOf: fileURL),
+                      let decoded = try? JSONDecoder().decode(HomeSnapshotPayload.self, from: data) else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: decoded)
+            }
+        }
+        guard let snapshot else { return }
+        let loadSalt = UInt64.random(in: 0...UInt64.max)
+        let recent = player.recentTracks
+        self.userFavorites = snapshot.favorites
+        self.userPlaylists = snapshot.playlists
+        self.recommendedTracks = snapshot.recommendedTracks
+        if let artist = snapshot.spotlightArtist, !snapshot.spotlightTracks.isEmpty {
+            self.topArtistSpotlight = (name: artist, tracks: snapshot.spotlightTracks)
+        }
+        self.radarTracks = snapshot.radarTracks
+        self.discovery = snapshot.discovery
+        self.cachedShelves = self.deduplicateShelves(
+            data: snapshot.discovery,
+            recentHistory: recent,
+            salt: loadSalt
+        )
+        self.isLoading = false
+    }
+
+    private func persistHomeSnapshot(
+        discovery: DiscoveryHomeResponse,
+        favorites: [Track],
+        playlists: [DiscoveryPlaylist],
+        recommended: [Track],
+        spotlight: (name: String, tracks: [Track])?,
+        radar: [Track]
+    ) {
+        guard let fileURL = Self.homeSnapshotFileURL(serverURL: serverURL) else { return }
+        let payload = HomeSnapshotPayload(
+            discovery: discovery,
+            favorites: favorites,
+            playlists: playlists,
+            recommendedTracks: recommended,
+            spotlightArtist: spotlight?.name,
+            spotlightTracks: spotlight?.tracks ?? [],
+            radarTracks: radar
+        )
+        Self.snapshotIOQueue.async {
+            guard let data = try? JSONEncoder().encode(payload) else { return }
+            try? data.write(to: fileURL, options: .atomic)
+        }
     }
 }
