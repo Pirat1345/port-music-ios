@@ -1,6 +1,7 @@
 import SwiftUI
 import MediaPlayer
 import AVKit
+import QuartzCore
 
 private enum PortPlayerHaptics {
     @MainActor static let light: UIImpactFeedbackGenerator = {
@@ -81,6 +82,292 @@ private extension AnyTransition {
                 identity: PortTrackSlideModifier(offsetX: 0, scale: 1.0, opacity: 1.0)
             )
         )
+    }
+}
+
+private struct PortAppleMusicArtworkView: UIViewRepresentable {
+    let image: UIImage?
+    let coverURL: URL?
+    let trackKey: String
+    let transitionDirection: Int
+    let isPlaying: Bool
+    let cornerRadius: CGFloat
+
+    final class ArtworkHostView: UIView {
+        let shadowContainer = UIView()
+        let clipContainer = UIView()
+        let imageView = UIImageView()
+        let dimOverlay = UIView()
+        let placeholderView = UIImageView()
+
+        var cornerRadius: CGFloat = 14 {
+            didSet {
+                if oldValue != cornerRadius {
+                    clipContainer.layer.cornerRadius = cornerRadius
+                    lastBounds = .zero
+                    setNeedsLayout()
+                }
+            }
+        }
+        var currentTrackKey: String = ""
+        var currentIsPlaying: Bool? = nil
+        var currentCoverURL: URL? = nil
+        var loadTask: Task<Void, Never>? = nil
+        private var lastBounds: CGRect = .zero
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            clipsToBounds = false
+
+            shadowContainer.isUserInteractionEnabled = false
+            shadowContainer.backgroundColor = .clear
+            shadowContainer.layer.shadowColor = UIColor.black.cgColor
+            shadowContainer.layer.shadowOpacity = 0.48
+            shadowContainer.layer.shadowRadius = 28
+            shadowContainer.layer.shadowOffset = CGSize(width: 0, height: 16)
+            addSubview(shadowContainer)
+
+            clipContainer.isUserInteractionEnabled = false
+            clipContainer.backgroundColor = UIColor(white: 0.08, alpha: 1.0)
+            clipContainer.clipsToBounds = true
+            clipContainer.layer.cornerRadius = cornerRadius
+            clipContainer.layer.cornerCurve = .continuous
+            clipContainer.layer.borderWidth = 0.5
+            clipContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+            shadowContainer.addSubview(clipContainer)
+
+            imageView.contentMode = .scaleAspectFill
+            imageView.clipsToBounds = true
+            clipContainer.addSubview(imageView)
+
+            let cfg = UIImage.SymbolConfiguration(pointSize: 48, weight: .regular)
+            placeholderView.image = UIImage(systemName: "music.note", withConfiguration: cfg)
+            placeholderView.tintColor = UIColor.white.withAlphaComponent(0.35)
+            placeholderView.contentMode = .scaleAspectFit
+            clipContainer.addSubview(placeholderView)
+
+            dimOverlay.isUserInteractionEnabled = false
+            dimOverlay.backgroundColor = .black
+            dimOverlay.alpha = 0.0
+            clipContainer.addSubview(dimOverlay)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        deinit {
+            loadTask?.cancel()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let targetBounds = bounds
+            guard targetBounds != lastBounds, targetBounds.width > 0, targetBounds.height > 0 else { return }
+            lastBounds = targetBounds
+
+            let centerPt = CGPoint(x: targetBounds.midX, y: targetBounds.midY)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shadowContainer.bounds = targetBounds
+            shadowContainer.center = centerPt
+            shadowContainer.layer.shadowPath = UIBezierPath(roundedRect: targetBounds, cornerRadius: cornerRadius).cgPath
+            clipContainer.frame = targetBounds
+            imageView.frame = targetBounds
+            dimOverlay.frame = targetBounds
+            placeholderView.bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+            placeholderView.center = CGPoint(x: targetBounds.midX, y: targetBounds.midY)
+            CATransaction.commit()
+        }
+
+        func setImage(_ img: UIImage?) {
+            imageView.image = img
+            placeholderView.isHidden = (img != nil)
+        }
+
+        func animateTrackTransitionIfNeeded(direction: Int) {
+            guard !UIAccessibility.isReduceMotionEnabled,
+                  direction != 0,
+                  clipContainer.bounds.width > 0,
+                  let snap = clipContainer.snapshotView(afterScreenUpdates: false) else {
+                return
+            }
+            snap.frame = clipContainer.frame
+            shadowContainer.addSubview(snap)
+
+            let sign: CGFloat = direction >= 0 ? 1.0 : -1.0
+            let dist: CGFloat = 30.0
+            clipContainer.transform = CGAffineTransform(translationX: sign * dist, y: 0).scaledBy(x: 0.94, y: 0.94)
+            clipContainer.alpha = 0.0
+
+            UIView.animate(
+                withDuration: 0.34,
+                delay: 0,
+                usingSpringWithDamping: 0.88,
+                initialSpringVelocity: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: {
+                    self.clipContainer.transform = .identity
+                    self.clipContainer.alpha = 1.0
+                    snap.transform = CGAffineTransform(translationX: -sign * dist, y: 0).scaledBy(x: 0.94, y: 0.94)
+                    snap.alpha = 0.0
+                },
+                completion: { _ in
+                    snap.removeFromSuperview()
+                }
+            )
+        }
+
+        func applyPlayState(_ playing: Bool, animated: Bool) {
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            let targetScale: CGFloat = (!reduceMotion && !playing) ? 0.78 : 1.0
+            let targetRadius: CGFloat = playing ? 28.0 : 7.0
+            let targetOffset = CGSize(width: 0, height: playing ? 16.0 : 4.0)
+            let targetShadowOpacity: Float = playing ? 0.48 : 0.16
+            let targetDimAlpha: CGFloat = playing ? 0.0 : 0.08
+            let targetClipAlpha: CGFloat = (reduceMotion && !playing) ? 0.84 : 1.0
+
+            let layer = shadowContainer.layer
+            let pres = layer.presentation()
+
+            if !animated {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                shadowContainer.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
+                layer.shadowRadius = targetRadius
+                layer.shadowOffset = targetOffset
+                layer.shadowOpacity = targetShadowOpacity
+                clipContainer.alpha = targetClipAlpha
+                dimOverlay.alpha = targetDimAlpha
+                CATransaction.commit()
+                return
+            }
+
+            if reduceMotion {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                shadowContainer.transform = .identity
+                layer.shadowRadius = targetRadius
+                layer.shadowOffset = targetOffset
+                layer.shadowOpacity = targetShadowOpacity
+                CATransaction.commit()
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut]) {
+                    self.clipContainer.alpha = targetClipAlpha
+                    self.dimOverlay.alpha = targetDimAlpha
+                }
+                return
+            }
+
+            let fromScale = (pres?.value(forKeyPath: "transform.scale.x") as? CGFloat)
+                ?? (layer.value(forKeyPath: "transform.scale.x") as? CGFloat)
+                ?? shadowContainer.transform.a
+            let fromRadius = pres?.shadowRadius ?? layer.shadowRadius
+            let fromOffset = pres?.shadowOffset ?? layer.shadowOffset
+            let fromOpacity = pres?.shadowOpacity ?? layer.shadowOpacity
+
+            func makeSpring(_ keyPath: String, from: Any, to: Any) -> CASpringAnimation {
+                let anim = CASpringAnimation(keyPath: keyPath)
+                anim.mass = 1.0
+                anim.stiffness = 280.0
+                anim.damping = 17.4
+                anim.initialVelocity = 0.0
+                anim.fromValue = from
+                anim.toValue = to
+                anim.duration = anim.settlingDuration
+                return anim
+            }
+
+            let scaleAnim = makeSpring("transform.scale", from: fromScale, to: targetScale)
+            let radiusAnim = makeSpring("shadowRadius", from: fromRadius, to: targetRadius)
+            let offsetAnim = makeSpring("shadowOffset", from: NSValue(cgSize: fromOffset), to: NSValue(cgSize: targetOffset))
+            let opacityAnim = makeSpring("shadowOpacity", from: fromOpacity, to: targetShadowOpacity)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shadowContainer.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
+            layer.shadowRadius = targetRadius
+            layer.shadowOffset = targetOffset
+            layer.shadowOpacity = targetShadowOpacity
+            clipContainer.alpha = targetClipAlpha
+            CATransaction.commit()
+
+            layer.add(scaleAnim, forKey: "portArtworkScale")
+            layer.add(radiusAnim, forKey: "portArtworkShadowRadius")
+            layer.add(offsetAnim, forKey: "portArtworkShadowOffset")
+            layer.add(opacityAnim, forKey: "portArtworkShadowOpacity")
+
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut]) {
+                self.dimOverlay.alpha = targetDimAlpha
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> ArtworkHostView {
+        let view = ArtworkHostView()
+        view.cornerRadius = cornerRadius
+        view.currentTrackKey = trackKey
+        view.currentIsPlaying = isPlaying
+        applyImage(to: view)
+        view.applyPlayState(isPlaying, animated: false)
+        return view
+    }
+
+    func updateUIView(_ uiView: ArtworkHostView, context: Context) {
+        uiView.cornerRadius = cornerRadius
+
+        if uiView.currentTrackKey != trackKey {
+            let oldKey = uiView.currentTrackKey
+            uiView.currentTrackKey = trackKey
+            if !oldKey.isEmpty {
+                uiView.animateTrackTransitionIfNeeded(direction: transitionDirection)
+            }
+            applyImage(to: uiView)
+        } else if let directImage = image, uiView.imageView.image !== directImage {
+            uiView.loadTask?.cancel()
+            uiView.loadTask = nil
+            uiView.currentCoverURL = nil
+            uiView.setImage(directImage)
+        } else if image == nil && uiView.currentCoverURL != coverURL {
+            applyImage(to: uiView)
+        }
+
+        if let prev = uiView.currentIsPlaying, prev != isPlaying {
+            uiView.currentIsPlaying = isPlaying
+            uiView.applyPlayState(isPlaying, animated: true)
+        } else if uiView.currentIsPlaying == nil {
+            uiView.currentIsPlaying = isPlaying
+            uiView.applyPlayState(isPlaying, animated: false)
+        }
+    }
+
+    private func applyImage(to view: ArtworkHostView) {
+        view.loadTask?.cancel()
+        view.loadTask = nil
+        view.currentCoverURL = coverURL
+
+        if let directImage = image {
+            view.setImage(directImage)
+            return
+        }
+        guard let url = coverURL else {
+            view.setImage(nil)
+            return
+        }
+        if let cached = PortImageCache.shared.imageFromMemory(for: url) {
+            view.setImage(cached)
+            return
+        }
+        view.setImage(nil)
+        let targetTrack = trackKey
+        view.loadTask = Task { @MainActor [weak view] in
+            let loaded = await PortImageCache.shared.loadImage(for: url)
+            guard !Task.isCancelled, let view = view, view.currentTrackKey == targetTrack else { return }
+            if let loaded {
+                view.setImage(loaded)
+            }
+        }
     }
 }
 
@@ -890,14 +1177,58 @@ public struct FullscreenPlayerView: View {
         let artworkSpring: Animation = reduceMotion
             ? .easeOut(duration: 0.16)
             : .spring(response: 0.34, dampingFraction: 0.88)
-        let playStateAnimation: Animation = reduceMotion
-            ? .easeOut(duration: 0.16)
-            : .spring(response: 0.39, dampingFraction: 0.56)
-        let playScale: CGFloat = (isLarge && !reduceMotion) ? (player.isPlaying ? 1.0 : 0.78) : 1.0
-        let artworkSaturation: Double = (isLarge && !player.isPlaying) ? 0.90 : 1.0
-        let pausedReduceMotionOpacity: Double = (isLarge && reduceMotion && !player.isPlaying) ? 0.84 : 1.0
 
-        return ZStack(alignment: .center) {
+        if isLarge {
+            let offlineCover = player.currentTrack.flatMap { offlineManager.localCoverFileURL(for: $0.id) }
+            let fallbackURL = player.nowPlayingArtwork == nil
+                ? (offlineCover ?? resolveCoverURL(player.currentTrack?.coverUrl, serverURL: serverURL))
+                : nil
+
+            return AnyView(
+                PortAppleMusicArtworkView(
+                    image: player.nowPlayingArtwork,
+                    coverURL: fallbackURL,
+                    trackKey: trackKey,
+                    transitionDirection: player.lastTransitionDirection,
+                    isPlaying: player.isPlaying,
+                    cornerRadius: cornerRadius
+                )
+                .frame(width: maxSize, height: maxSize)
+                .offset(x: artworkDragOffset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { val in
+                            if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
+                                var tx = Transaction()
+                                tx.animation = nil
+                                withTransaction(tx) {
+                                    artworkDragOffset = val.translation.width
+                                }
+                            }
+                        }
+                        .onEnded { val in
+                            if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
+                                let dx = val.translation.width
+                                let velocityX = val.predictedEndTranslation.width - val.translation.width
+                                if dx < -45 || velocityX < -60 {
+                                    PortPlayerHaptics.triggerMedium()
+                                    player.next(serverURL: serverURL)
+                                } else if dx > 45 || velocityX > 60 {
+                                    PortPlayerHaptics.triggerMedium()
+                                    player.previous(serverURL: serverURL)
+                                }
+                            }
+                            if artworkDragOffset != 0 {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                    artworkDragOffset = 0
+                                }
+                            }
+                        }
+                )
+            )
+        }
+
+        return AnyView(
             ZStack(alignment: .center) {
                 if let artwork = player.nowPlayingArtwork {
                     Image(uiImage: artwork)
@@ -920,7 +1251,7 @@ public struct FullscreenPlayerView: View {
                         ZStack {
                             Color.white.opacity(0.08)
                             Image(systemName: "music.note")
-                                .font(.system(size: isLarge ? 48 : 20))
+                                .font(.system(size: 20))
                                 .foregroundColor(Color.white.opacity(0.35))
                         }
                         .frame(width: maxSize, height: maxSize)
@@ -929,67 +1260,13 @@ public struct FullscreenPlayerView: View {
                 }
             }
             .id("artwork_\(trackKey)")
-            .transition(
-                isLarge
-                    ? .portTrackSlide(direction: player.lastTransitionDirection, distance: 30, scale: 0.94)
-                    : .opacity
-            )
+            .transition(.opacity)
             .animation(artworkSpring, value: trackKey)
-        }
-        .frame(width: maxSize, height: maxSize)
-        .background {
-            if isLarge {
+            .frame(width: maxSize, height: maxSize)
+            .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(white: 0.08))
-                    .shadow(
-                        color: Color.black.opacity(player.isPlaying ? 0.44 : 0.16),
-                        radius: player.isPlaying ? 28 : 7,
-                        x: 0,
-                        y: player.isPlaying ? 16 : 4
-                    )
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-        )
-        .saturation(artworkSaturation)
-        .opacity(pausedReduceMotionOpacity)
-        .scaleEffect(playScale)
-        .animation(playStateAnimation, value: player.isPlaying)
-        .frame(width: maxSize, height: maxSize)
-        .offset(x: isLarge ? artworkDragOffset : 0)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 12)
-                .onChanged { val in
-                    guard isLarge else { return }
-                    if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
-                        var tx = Transaction()
-                        tx.animation = nil
-                        withTransaction(tx) {
-                            artworkDragOffset = val.translation.width
-                        }
-                    }
-                }
-                .onEnded { val in
-                    guard isLarge else { return }
-                    if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
-                        let dx = val.translation.width
-                        let velocityX = val.predictedEndTranslation.width - val.translation.width
-                        if dx < -45 || velocityX < -60 {
-                            PortPlayerHaptics.triggerMedium()
-                            player.next(serverURL: serverURL)
-                        } else if dx > 45 || velocityX > 60 {
-                            PortPlayerHaptics.triggerMedium()
-                            player.previous(serverURL: serverURL)
-                        }
-                    }
-                    if artworkDragOffset != 0 {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                            artworkDragOffset = 0
-                        }
-                    }
-                }
+                    .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+            )
         )
     }
 
