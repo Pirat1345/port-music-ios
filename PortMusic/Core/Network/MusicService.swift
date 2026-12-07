@@ -1,10 +1,192 @@
 import Foundation
 
+private actor MusicServiceReadCoordinator {
+    private struct TimedEntry<Value> {
+        let value: Value
+        let storedAt: Date
+    }
+
+    private struct InFlightEntry<Value> {
+        let token: UUID
+        let task: Task<Value, Never>
+    }
+
+    private var inFlightFavorites: [String: InFlightEntry<(tracks: [Track], serverResponded: Bool, hadTransportError: Bool)>] = [:]
+    private var cachedFavorites: [String: TimedEntry<[Track]>] = [:]
+
+    private var inFlightStatsSummary: [String: InFlightEntry<StatsSummaryResponse?>] = [:]
+    private var cachedStatsSummary: [String: TimedEntry<StatsSummaryResponse>] = [:]
+
+    private var inFlightStateData: [String: InFlightEntry<(data: Data?, serverResponded: Bool, hadTransportError: Bool)>] = [:]
+    private var cachedStateData: [String: TimedEntry<Data>] = [:]
+
+    private var inFlightArtists: [String: InFlightEntry<DiscoveryArtistDetailData?>] = [:]
+    private var cachedArtists: [String: TimedEntry<DiscoveryArtistDetailData>] = [:]
+
+    private var inFlightAlbums: [String: InFlightEntry<DiscoveryAlbumDetailData?>] = [:]
+    private var cachedAlbums: [String: TimedEntry<DiscoveryAlbumDetailData>] = [:]
+
+    func runFavorites(
+        key: String,
+        ttl: TimeInterval = 3.0,
+        forceRefresh: Bool = false,
+        loader: @escaping () async -> (tracks: [Track], serverResponded: Bool, hadTransportError: Bool)
+    ) async -> (tracks: [Track], serverResponded: Bool, hadTransportError: Bool, fromCache: Bool) {
+        if !forceRefresh, let entry = cachedFavorites[key], Date().timeIntervalSince(entry.storedAt) < ttl {
+            return (entry.value, true, false, true)
+        }
+        if !forceRefresh, let existing = inFlightFavorites[key] {
+            let res = await existing.task.value
+            return (res.tracks, res.serverResponded, res.hadTransportError, false)
+        }
+        let opToken = UUID()
+        let task = Task { await loader() }
+        inFlightFavorites[key] = InFlightEntry(token: opToken, task: task)
+        let res = await task.value
+        if inFlightFavorites[key]?.token == opToken {
+            inFlightFavorites.removeValue(forKey: key)
+            if res.serverResponded {
+                cachedFavorites[key] = TimedEntry(value: res.tracks, storedAt: Date())
+            }
+        }
+        return (res.tracks, res.serverResponded, res.hadTransportError, false)
+    }
+
+    func runStatsSummary(
+        key: String,
+        ttl: TimeInterval = 3.0,
+        forceRefresh: Bool = false,
+        loader: @escaping () async -> StatsSummaryResponse?
+    ) async -> StatsSummaryResponse? {
+        if !forceRefresh, let entry = cachedStatsSummary[key], Date().timeIntervalSince(entry.storedAt) < ttl {
+            return entry.value
+        }
+        if !forceRefresh, let existing = inFlightStatsSummary[key] {
+            return await existing.task.value
+        }
+        let opToken = UUID()
+        let task = Task { await loader() }
+        inFlightStatsSummary[key] = InFlightEntry(token: opToken, task: task)
+        let res = await task.value
+        if inFlightStatsSummary[key]?.token == opToken {
+            inFlightStatsSummary.removeValue(forKey: key)
+            if let value = res {
+                cachedStatsSummary[key] = TimedEntry(value: value, storedAt: Date())
+            }
+        }
+        return res
+    }
+
+    func runStateData(
+        key: String,
+        ttl: TimeInterval = 3.0,
+        forceRefresh: Bool = false,
+        loader: @escaping () async -> (data: Data?, serverResponded: Bool, hadTransportError: Bool)
+    ) async -> (data: Data?, serverResponded: Bool, hadTransportError: Bool) {
+        if !forceRefresh, let entry = cachedStateData[key], Date().timeIntervalSince(entry.storedAt) < ttl {
+            return (entry.value, true, false)
+        }
+        if !forceRefresh, let existing = inFlightStateData[key] {
+            return await existing.task.value
+        }
+        let opToken = UUID()
+        let task = Task { await loader() }
+        inFlightStateData[key] = InFlightEntry(token: opToken, task: task)
+        let res = await task.value
+        if inFlightStateData[key]?.token == opToken {
+            inFlightStateData.removeValue(forKey: key)
+            if res.serverResponded, let data = res.data {
+                cachedStateData[key] = TimedEntry(value: data, storedAt: Date())
+            }
+        }
+        return res
+    }
+
+    func runArtist(
+        key: String,
+        useMemoryCache: Bool,
+        ttl: TimeInterval = 300.0,
+        loader: @escaping () async -> DiscoveryArtistDetailData?
+    ) async -> DiscoveryArtistDetailData? {
+        if useMemoryCache, let entry = cachedArtists[key], Date().timeIntervalSince(entry.storedAt) < ttl {
+            return entry.value
+        }
+        if let existing = inFlightArtists[key] {
+            return await existing.task.value
+        }
+        let opToken = UUID()
+        let task = Task { await loader() }
+        inFlightArtists[key] = InFlightEntry(token: opToken, task: task)
+        let res = await task.value
+        if inFlightArtists[key]?.token == opToken {
+            inFlightArtists.removeValue(forKey: key)
+            if let value = res {
+                cachedArtists[key] = TimedEntry(value: value, storedAt: Date())
+            }
+        }
+        return res
+    }
+
+    func runAlbum(
+        key: String,
+        useMemoryCache: Bool,
+        ttl: TimeInterval = 300.0,
+        loader: @escaping () async -> DiscoveryAlbumDetailData?
+    ) async -> DiscoveryAlbumDetailData? {
+        if useMemoryCache, let entry = cachedAlbums[key], Date().timeIntervalSince(entry.storedAt) < ttl {
+            return entry.value
+        }
+        if let existing = inFlightAlbums[key] {
+            return await existing.task.value
+        }
+        let opToken = UUID()
+        let task = Task { await loader() }
+        inFlightAlbums[key] = InFlightEntry(token: opToken, task: task)
+        let res = await task.value
+        if inFlightAlbums[key]?.token == opToken {
+            inFlightAlbums.removeValue(forKey: key)
+            if let value = res {
+                cachedAlbums[key] = TimedEntry(value: value, storedAt: Date())
+            }
+        }
+        return res
+    }
+
+    func invalidateFavorites() {
+        inFlightFavorites.removeAll()
+        cachedFavorites.removeAll()
+    }
+
+    func invalidateStats() {
+        inFlightStatsSummary.removeAll()
+        cachedStatsSummary.removeAll()
+    }
+
+    func invalidateState() {
+        inFlightStateData.removeAll()
+        cachedStateData.removeAll()
+    }
+
+    func invalidateAll() {
+        inFlightFavorites.removeAll()
+        cachedFavorites.removeAll()
+        inFlightStatsSummary.removeAll()
+        cachedStatsSummary.removeAll()
+        inFlightStateData.removeAll()
+        cachedStateData.removeAll()
+        inFlightArtists.removeAll()
+        cachedArtists.removeAll()
+        inFlightAlbums.removeAll()
+        cachedAlbums.removeAll()
+    }
+}
+
 public final class MusicService {
     public static let shared = MusicService()
 
     private let session: URLSession
     private let discoverySession: URLSession
+    private let readCoordinator = MusicServiceReadCoordinator()
     private let artistCacheStorageKey = "port_music_artist_detail_cache_v1"
     private let curatedRadioCacheKey = "port_music_curated_radio_cache_v1"
     private let radioFavoritesCacheKey = "port_music_radio_favorites_cache_v1"
@@ -19,15 +201,24 @@ public final class MusicService {
     private var isSyncingListeningStats = false
 
     private init() {
+        let clientHeaders: [AnyHashable: Any] = [
+            "User-Agent": "PortMusic-iOS",
+            "X-Device-Model": "iPhone",
+            "X-Device-ID": AuthService.shared.deviceId,
+            "X-Visitor-ID": AuthService.shared.visitorId
+        ]
+
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 6.0
         config.timeoutIntervalForResource = 15.0
+        config.httpAdditionalHeaders = clientHeaders
         PortNetworkFirewall.applyPolicy(to: config)
         self.session = URLSession(configuration: config)
 
         let discConfig = URLSessionConfiguration.default
         discConfig.timeoutIntervalForRequest = 20.0
         discConfig.timeoutIntervalForResource = 35.0
+        discConfig.httpAdditionalHeaders = clientHeaders
         PortNetworkFirewall.applyPolicy(to: discConfig)
         self.discoverySession = URLSession(configuration: discConfig)
     }
@@ -36,7 +227,18 @@ public final class MusicService {
         return PortOriginSecurity.normalizeServerURL(raw)
     }
 
+    public func invalidateStartupReadCaches() {
+        Task {
+            await readCoordinator.invalidateFavorites()
+            await readCoordinator.invalidateStats()
+            await readCoordinator.invalidateState()
+        }
+    }
+
     public func clearAllCaches() {
+        Task {
+            await readCoordinator.invalidateAll()
+        }
         let ud = UserDefaults.standard
         ud.removeObject(forKey: artistCacheStorageKey)
         ud.removeObject(forKey: curatedRadioCacheKey)
@@ -144,7 +346,8 @@ public final class MusicService {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 8.0
-            req.setValue("PortMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("PortMusic-iOS", forHTTPHeaderField: "User-Agent")
+            req.setValue("iPhone", forHTTPHeaderField: "X-Device-Model")
             if let tok = token, !tok.isEmpty {
                 req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
                 req.setValue(tok, forHTTPHeaderField: "x-session-token")
@@ -333,7 +536,12 @@ public final class MusicService {
         }
     }
 
-    public func fetchArtist(name: String, serverURL: String, token: String?) async -> DiscoveryArtistDetailData? {
+    public func fetchArtist(
+        name: String,
+        serverURL: String,
+        token: String?,
+        useMemoryCache: Bool = false
+    ) async -> DiscoveryArtistDetailData? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -342,30 +550,35 @@ public final class MusicService {
         }
 
         let base = cleanURL(serverURL)
-        if let exact = await performSingleArtistFetch(target: trimmed, base: base, token: token) {
-            persistCachedArtist(exact, lookupKey: trimmed)
-            return exact
-        }
-
-        // Kollaborationen ("Artist A, Artist B" / "Artist A feat. B") auf Hauptkuenstler aufloesen
-        let primary = Self.extractPrimaryArtistName(trimmed)
-        if !primary.isEmpty, primary.lowercased() != trimmed.lowercased(),
-           let fallback = await performSingleArtistFetch(target: primary, base: base, token: token) {
-            persistCachedArtist(fallback, lookupKey: trimmed)
-            return fallback
-        }
-
-        // Letzter Versuch bei Band-/Collab-Trenner "&" falls volle Schreibweise nichts ergab
-        if let ampIdx = trimmed.range(of: " & ") {
-            let beforeAmp = String(trimmed[..<ampIdx.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !beforeAmp.isEmpty,
-               let ampArtist = await performSingleArtistFetch(target: beforeAmp, base: base, token: token) {
-                persistCachedArtist(ampArtist, lookupKey: trimmed)
-                return ampArtist
+        let cacheKey = "\(base)|\(trimmed.lowercased())"
+        let fetched = await readCoordinator.runArtist(key: cacheKey, useMemoryCache: useMemoryCache) { [weak self] in
+            guard let self else { return nil }
+            if let exact = await self.performSingleArtistFetch(target: trimmed, base: base, token: token) {
+                self.persistCachedArtist(exact, lookupKey: trimmed)
+                return exact
             }
+
+            // Kollaborationen ("Artist A, Artist B" / "Artist A feat. B") auf Hauptkuenstler aufloesen
+            let primary = Self.extractPrimaryArtistName(trimmed)
+            if !primary.isEmpty, primary.lowercased() != trimmed.lowercased(),
+               let fallback = await self.performSingleArtistFetch(target: primary, base: base, token: token) {
+                self.persistCachedArtist(fallback, lookupKey: trimmed)
+                return fallback
+            }
+
+            // Letzter Versuch bei Band-/Collab-Trenner "&" falls volle Schreibweise nichts ergab
+            if let ampIdx = trimmed.range(of: " & ") {
+                let beforeAmp = String(trimmed[..<ampIdx.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !beforeAmp.isEmpty,
+                   let ampArtist = await self.performSingleArtistFetch(target: beforeAmp, base: base, token: token) {
+                    self.persistCachedArtist(ampArtist, lookupKey: trimmed)
+                    return ampArtist
+                }
+            }
+            return nil
         }
 
-        return cachedArtist(name: trimmed)
+        return fetched ?? cachedArtist(name: trimmed)
     }
 
     public func fetchArtistTracks(name: String, serverURL: String, token: String?) async -> [DiscoveryArtistTrackItem] {
@@ -502,6 +715,7 @@ public final class MusicService {
         putReq.setValue(tok, forHTTPHeaderField: "x-session-token")
         putReq.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         _ = try? await session.data(for: putReq)
+        await readCoordinator.invalidateState()
     }
 
     // MARK: - Podcasts API (/api/podcasts/*)
@@ -738,10 +952,16 @@ public final class MusicService {
         putReq.setValue(tok, forHTTPHeaderField: "x-session-token")
         putReq.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         _ = try? await session.data(for: putReq)
+        await readCoordinator.invalidateState()
     }
 
     // MARK: - Online Album Discovery (/api/discovery/album/:id)
-    public func fetchAlbum(id: String, serverURL: String, token: String?) async -> DiscoveryAlbumDetailData? {
+    public func fetchAlbum(
+        id: String,
+        serverURL: String,
+        token: String?,
+        useMemoryCache: Bool = false
+    ) async -> DiscoveryAlbumDetailData? {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -752,30 +972,34 @@ public final class MusicService {
             return nil
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 20.0
-        if let tok = token, !tok.isEmpty {
-            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            request.setValue(tok, forHTTPHeaderField: "x-session-token")
-        }
+        let cacheKey = "\(base)|\(trimmed)"
+        return await readCoordinator.runAlbum(key: cacheKey, useMemoryCache: useMemoryCache) { [weak self] in
+            guard let self else { return nil }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20.0
+            if let tok = token, !tok.isEmpty {
+                request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+                request.setValue(tok, forHTTPHeaderField: "x-session-token")
+            }
 
-        do {
-            let (data, response) = try await discoverySession.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            do {
+                let (data, response) = try await self.discoverySession.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                    return nil
+                }
+                if let envelope = try? JSONDecoder().decode(DiscoveryAlbumResponse.self, from: data),
+                   let album = envelope.album {
+                    return album
+                }
+                if let direct = try? JSONDecoder().decode(DiscoveryAlbumDetailData.self, from: data) {
+                    return direct
+                }
+                return nil
+            } catch {
+                print("MusicService.fetchAlbum error: \(error)")
                 return nil
             }
-            if let envelope = try? JSONDecoder().decode(DiscoveryAlbumResponse.self, from: data),
-               let album = envelope.album {
-                return album
-            }
-            if let direct = try? JSONDecoder().decode(DiscoveryAlbumDetailData.self, from: data) {
-                return direct
-            }
-            return nil
-        } catch {
-            print("MusicService.fetchAlbum error: \(error)")
-            return nil
         }
     }
 
@@ -1053,7 +1277,8 @@ public final class MusicService {
         deviceId: String? = nil,
         includeSkips: Bool = false,
         serverURL: String,
-        token: String?
+        token: String?,
+        forceRefresh: Bool = false
     ) async -> StatsSummaryResponse? {
         let base = cleanURL(serverURL)
         guard !base.isEmpty, let tok = token, !tok.isEmpty else { return nil }
@@ -1070,20 +1295,24 @@ public final class MusicService {
         comps.queryItems = qItems
         guard let url = comps.url else { return nil }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue(currentDeviceId, forHTTPHeaderField: "X-Device-ID")
-        request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        request.setValue(tok, forHTTPHeaderField: "x-session-token")
+        let cacheKey = "\(url.absoluteString)|\(tok)"
+        return await readCoordinator.runStatsSummary(key: cacheKey, forceRefresh: forceRefresh) { [weak self] in
+            guard let self else { return nil }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue(self.currentDeviceId, forHTTPHeaderField: "X-Device-ID")
+            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            request.setValue(tok, forHTTPHeaderField: "x-session-token")
 
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            do {
+                let (data, response) = try await self.session.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                    return nil
+                }
+                return try JSONDecoder().decode(StatsSummaryResponse.self, from: data)
+            } catch {
                 return nil
             }
-            return try JSONDecoder().decode(StatsSummaryResponse.self, from: data)
-        } catch {
-            return nil
         }
     }
 
@@ -1422,6 +1651,7 @@ public final class MusicService {
         }
         savePendingEventsLocked(pending, userId: targetUid)
         listeningStatsLock.unlock()
+        Task { await readCoordinator.invalidateStats() }
     }
 
     public func flushPendingListeningEvents(serverURL: String, token: String?, userId: String? = nil) async {
@@ -1498,6 +1728,7 @@ public final class MusicService {
             }
             savePendingEventsLocked(latest, userId: targetUid)
             listeningStatsLock.unlock()
+            await readCoordinator.invalidateStats()
         }
     }
 
@@ -1547,6 +1778,7 @@ public final class MusicService {
             if let bodyData = try? JSONSerialization.data(withJSONObject: playbackPayload) {
                 req.httpBody = bodyData
                 _ = try? await session.data(for: req)
+                await readCoordinator.invalidateStats()
             }
         }
     }
@@ -1586,6 +1818,41 @@ public final class MusicService {
         }
     }
 
+    private func fetchUserStateData(
+        base: String,
+        token: String?,
+        timeout: TimeInterval = 6.0,
+        useDiscoverySession: Bool = false,
+        forceRefresh: Bool = false
+    ) async -> (data: Data?, serverResponded: Bool, hadTransportError: Bool) {
+        let key = "\(base)|\(token ?? "")"
+        return await readCoordinator.runStateData(key: key, forceRefresh: forceRefresh) { [weak self] in
+            guard let self, let stateUrl = URL(string: "\(base)/api/state") else {
+                return (nil, false, false)
+            }
+            var request = URLRequest(url: stateUrl)
+            request.httpMethod = "GET"
+            request.timeoutInterval = timeout
+            request.setValue(self.currentDeviceId, forHTTPHeaderField: "X-Device-ID")
+            if let tok = token, !tok.isEmpty {
+                request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+                request.setValue(tok, forHTTPHeaderField: "x-session-token")
+            }
+
+            let targetSession = useDiscoverySession ? self.discoverySession : self.session
+            do {
+                let (data, response) = try await targetSession.data(for: request)
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    return (data, true, false)
+                }
+                return (nil, false, false)
+            } catch {
+                let isCancel = SessionManager.isCancellationError(error)
+                return (nil, false, !isCancel)
+            }
+        }
+    }
+
     public func fetchPlaylists(serverURL: String, token: String?) async -> [DiscoveryPlaylist] {
         if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
             return await cachedPlaylistsMergedWithOffline()
@@ -1603,6 +1870,7 @@ public final class MusicService {
             request.timeoutInterval = 5.0
             if let tok = token, !tok.isEmpty {
                 request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+                request.setValue(tok, forHTTPHeaderField: "x-session-token")
             }
 
             do {
@@ -1656,20 +1924,13 @@ public final class MusicService {
         }
 
         // 2. Also fetch /api/state to enrich track counts & covers (nur wenn noch nicht abgebrochen oder bereits geantwortet)
-        if (serverResponded || !hadTransportError), let stateUrl = URL(string: "\(base)/api/state") {
-            var request = URLRequest(url: stateUrl)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 5.0
-            if let tok = token, !tok.isEmpty {
-                request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            }
-
-            do {
-                let (data, response) = try await session.data(for: request)
-                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                    serverResponded = true
-                    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let pls = json["playlists"] as? [[String: Any]] {
+        if (serverResponded || !hadTransportError) {
+            let stateRes = await fetchUserStateData(base: base, token: token, timeout: 5.0)
+            if stateRes.serverResponded {
+                serverResponded = true
+                if let data = stateRes.data,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let pls = json["playlists"] as? [[String: Any]] {
                         var stateMap: [String: (title: String, cover: String, count: Int, owner: String?, folderId: String?, trackCovers: [String])] = [:]
                         for pl in pls {
                             guard let id = pl["id"] as? String else { continue }
@@ -1718,12 +1979,9 @@ public final class MusicService {
                                 return existing
                             }
                         }
-                    }
                 }
-            } catch {
-                if !SessionManager.isCancellationError(error) {
-                    hadTransportError = true
-                }
+            } else if stateRes.hadTransportError {
+                hadTransportError = true
             }
         }
 
@@ -1747,109 +2005,105 @@ public final class MusicService {
     }
 
     // MARK: - Fetch Favorites (/api/favorites & /api/state) + Offline Sync Flush
-    public func fetchFavorites(serverURL: String, token: String?) async -> [Track] {
+    public func fetchFavorites(serverURL: String, token: String?, forceRefresh: Bool = false) async -> [Track] {
         if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
             return await MainActor.run { FavoritesManager.shared.cachedFavoriteTracks }
         }
-        // Zuerst ausstehende Offline-Likes/-Unlikes an den Server uebertragen
-        await FavoritesManager.shared.syncPendingWithServer(serverURL: serverURL, token: token)
 
         let base = cleanURL(serverURL)
-        var resultTracks: [Track] = []
-        var serverResponded = false
-        var hadTransportError = false
+        let cacheKey = "\(base)|\(token ?? "")"
+        let outcome = await readCoordinator.runFavorites(key: cacheKey, forceRefresh: forceRefresh) { [weak self] in
+            guard let self else { return ([], false, false) }
+            // Zuerst ausstehende Offline-Likes/-Unlikes an den Server uebertragen
+            await FavoritesManager.shared.syncPendingWithServer(serverURL: serverURL, token: token)
 
-        // Helper to parse dynamic track dictionaries from backend TrackRecord / ApiTrackDto
-        func parseTrackDict(_ item: [String: Any]) -> Track? {
-            guard let id = item["id"] as? String, !id.isEmpty else { return nil }
-            let title = item["title"] as? String ?? item["name"] as? String ?? "Kein Titel"
-            let artist = item["artist"] as? String ?? "Unbekannter Interpret"
-            let album = item["album"] as? String
-            let cover = item["cover_url"] as? String ?? item["cover"] as? String ?? item["coverUrl"] as? String
+            var resultTracks: [Track] = []
+            var serverResponded = false
+            var hadTransportError = false
 
-            let durationSeconds: Double
-            if let d = item["duration"] as? Double {
-                durationSeconds = d
-            } else if let d = item["durationSeconds"] as? Double {
-                durationSeconds = d
-            } else if let d = item["durationSeconds"] as? Int {
-                durationSeconds = Double(d)
-            } else if let d = item["duration_seconds"] as? Int {
-                durationSeconds = Double(d)
-            } else {
-                durationSeconds = 0
-            }
+            // Helper to parse dynamic track dictionaries from backend TrackRecord / ApiTrackDto
+            func parseTrackDict(_ item: [String: Any]) -> Track? {
+                guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+                let title = item["title"] as? String ?? item["name"] as? String ?? "Kein Titel"
+                let artist = item["artist"] as? String ?? "Unbekannter Interpret"
+                let album = item["album"] as? String
+                let cover = item["cover_url"] as? String ?? item["cover"] as? String ?? item["coverUrl"] as? String
 
-            let durationStr: String
-            if let s = item["duration"] as? String, !s.isEmpty {
-                durationStr = s
-            } else {
-                let sec = Int(max(0, durationSeconds))
-                let m = sec / 60
-                let s = sec % 60
-                durationStr = String(format: "%d:%02d", m, s)
-            }
-
-            let isExp = (item["isExplicit"] as? Bool) ?? (item["explicit_content"] as? Bool) ?? false
-            return Track(
-                id: id,
-                title: title,
-                artist: artist,
-                album: album,
-                duration: durationStr,
-                durationSeconds: durationSeconds,
-                coverUrl: cover,
-                isLive: false,
-                isExplicit: isExp
-            )
-        }
-
-        // 1. Try /api/favorites
-        if let url = URL(string: "\(base)/api/favorites") {
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 6.0
-            if let tok = token, !tok.isEmpty {
-                request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-                request.setValue(tok, forHTTPHeaderField: "x-session-token")
-            }
-
-            do {
-                let (data, response) = try await session.data(for: request)
-                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                    serverResponded = true
-                    if let jsonArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                        for item in jsonArray {
-                            if let track = parseTrackDict(item) {
-                                resultTracks.append(track)
-                            }
-                        }
-                    } else if let tracks = try? JSONDecoder().decode([DiscoveryTrack].self, from: data) {
-                        resultTracks.append(contentsOf: tracks.map { $0.toTrack() })
-                    } else if let directTracks = try? JSONDecoder().decode([Track].self, from: data) {
-                        resultTracks.append(contentsOf: directTracks)
-                    }
+                let durationSeconds: Double
+                if let d = item["duration"] as? Double {
+                    durationSeconds = d
+                } else if let d = item["durationSeconds"] as? Double {
+                    durationSeconds = d
+                } else if let d = item["durationSeconds"] as? Int {
+                    durationSeconds = Double(d)
+                } else if let d = item["duration_seconds"] as? Int {
+                    durationSeconds = Double(d)
+                } else {
+                    durationSeconds = 0
                 }
-            } catch {
-                hadTransportError = true
-            }
-        }
 
-        // 2. Also check /api/state if /api/favorites was empty
-        if resultTracks.isEmpty, let stateUrl = URL(string: "\(base)/api/state") {
-            var request = URLRequest(url: stateUrl)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 6.0
-            if let tok = token, !tok.isEmpty {
-                request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-                request.setValue(tok, forHTTPHeaderField: "x-session-token")
+                let durationStr: String
+                if let s = item["duration"] as? String, !s.isEmpty {
+                    durationStr = s
+                } else {
+                    let sec = Int(max(0, durationSeconds))
+                    let m = sec / 60
+                    let s = sec % 60
+                    durationStr = String(format: "%d:%02d", m, s)
+                }
+
+                let isExp = (item["isExplicit"] as? Bool) ?? (item["explicit_content"] as? Bool) ?? false
+                return Track(
+                    id: id,
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    duration: durationStr,
+                    durationSeconds: durationSeconds,
+                    coverUrl: cover,
+                    isLive: false,
+                    isExplicit: isExp
+                )
             }
 
-            do {
-                let (data, response) = try await session.data(for: request)
-                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+            // 1. Try /api/favorites
+            if let url = URL(string: "\(base)/api/favorites") {
+                var request = URLRequest(url: url)
+                request.httpMethod = "GET"
+                request.timeoutInterval = 6.0
+                if let tok = token, !tok.isEmpty {
+                    request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+                    request.setValue(tok, forHTTPHeaderField: "x-session-token")
+                }
+
+                do {
+                    let (data, response) = try await self.session.data(for: request)
+                    if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                        serverResponded = true
+                        if let jsonArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                            for item in jsonArray {
+                                if let track = parseTrackDict(item) {
+                                    resultTracks.append(track)
+                                }
+                            }
+                        } else if let tracks = try? JSONDecoder().decode([DiscoveryTrack].self, from: data) {
+                            resultTracks.append(contentsOf: tracks.map { $0.toTrack() })
+                        } else if let directTracks = try? JSONDecoder().decode([Track].self, from: data) {
+                            resultTracks.append(contentsOf: directTracks)
+                        }
+                    }
+                } catch {
+                    hadTransportError = true
+                }
+            }
+
+            // 2. Also check /api/state if /api/favorites was empty
+            if resultTracks.isEmpty {
+                let stateRes = await self.fetchUserStateData(base: base, token: token, timeout: 6.0)
+                if stateRes.serverResponded {
                     serverResponded = true
-                    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                    if let data = stateRes.data,
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let favList = json["favorites"] as? [[String: Any]] {
                         for item in favList {
                             if let track = parseTrackDict(item) {
@@ -1857,22 +2111,25 @@ public final class MusicService {
                             }
                         }
                     }
-                }
-            } catch {
-                if !SessionManager.isCancellationError(error) {
+                } else if stateRes.hadTransportError {
                     hadTransportError = true
                 }
             }
+
+            return (resultTracks, serverResponded, hadTransportError)
         }
 
-        if serverResponded {
+        if outcome.serverResponded {
             return await MainActor.run {
                 SessionManager.shared.setOfflineMode(false)
-                return FavoritesManager.shared.syncWithServerList(resultTracks)
+                if outcome.fromCache {
+                    return FavoritesManager.shared.cachedFavoriteTracks
+                }
+                return FavoritesManager.shared.syncWithServerList(outcome.tracks)
             }
         } else {
             return await MainActor.run {
-                if hadTransportError {
+                if outcome.hadTransportError {
                     SessionManager.shared.reportSuspectedConnectionFailure()
                 }
                 return FavoritesManager.shared.cachedFavoriteTracks
@@ -1980,6 +2237,8 @@ public final class MusicService {
             do {
                 let (_, response) = try await session.data(for: request)
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    await readCoordinator.invalidateFavorites()
+                    await readCoordinator.invalidateState()
                     return true
                 }
                 return false
@@ -2002,6 +2261,8 @@ public final class MusicService {
             do {
                 let (_, response) = try await session.data(for: request)
                 if let http = response as? HTTPURLResponse, ((200...299).contains(http.statusCode) || http.statusCode == 404) {
+                    await readCoordinator.invalidateFavorites()
+                    await readCoordinator.invalidateState()
                     return true
                 }
                 return false
@@ -2131,85 +2392,70 @@ public final class MusicService {
             return ([], [])
         }
         let base = cleanURL(serverURL)
-        guard let url = URL(string: "\(base)/api/state") else { return ([], []) }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 20.0
-        if let tok = token, !tok.isEmpty {
-            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            request.setValue(tok, forHTTPHeaderField: "x-session-token")
-        }
-
-        do {
-            let (data, response) = try await discoverySession.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return ([], [])
-            }
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return ([], [])
-            }
-
-            var resultPlaylists: [DiscoveryPlaylistDetailData] = []
-            if let pls = json["playlists"] as? [[String: Any]] {
-                for p in pls {
-                    let pid = (p["id"] as? String) ?? UUID().uuidString
-                    let name = (p["name"] as? String) ?? (p["title"] as? String) ?? "Playlist"
-                    let desc = p["description"] as? String
-                    let cover = (p["cover"] as? String) ?? (p["cover_url"] as? String)
-                    var trackItems: [DiscoveryTrack] = []
-                    if let rawTracks = p["tracks"] as? [[String: Any]] {
-                        for t in rawTracks {
-                            if let id = t["id"] as? String, let title = t["title"] as? String {
-                                let art = (t["artist"] as? String) ?? "Unbekannt"
-                                let alb = t["album"] as? String
-                                let cov = (t["cover"] as? String) ?? (t["cover_url"] as? String)
-                                let dur = (t["duration"] as? String) ?? "0:00"
-                                let durSec = (t["durationSeconds"] as? Int) ?? 0
-                                let isExp = (t["isExplicit"] as? Bool) ?? false
-                                trackItems.append(DiscoveryTrack(
-                                    id: id,
-                                    title: title,
-                                    artist: art,
-                                    album: alb,
-                                    duration: dur,
-                                    durationSeconds: durSec,
-                                    cover: cov,
-                                    sourceUrl: nil,
-                                    storageType: nil,
-                                    sourceType: nil,
-                                    isExplicit: isExp
-                                ))
-                            }
-                        }
-                    }
-                    resultPlaylists.append(DiscoveryPlaylistDetailData(
-                        id: pid,
-                        title: name,
-                        description: desc,
-                        cover: cover,
-                        heroArtwork: nil,
-                        motionVideo: nil,
-                        user: nil,
-                        nbTracks: trackItems.count,
-                        tracks: trackItems
-                    ))
-                }
-            }
-
-            var resultFavorites: [Track] = []
-            if let favs = json["favorites"] as? [[String: Any]] {
-                for f in favs {
-                    if let track = trackFromDictionary(f) {
-                        resultFavorites.append(track)
-                    }
-                }
-            }
-
-            return (resultPlaylists, resultFavorites)
-        } catch {
+        let stateRes = await fetchUserStateData(base: base, token: token, timeout: 20.0, useDiscoverySession: true)
+        guard stateRes.serverResponded,
+              let data = stateRes.data,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return ([], [])
         }
+
+        var resultPlaylists: [DiscoveryPlaylistDetailData] = []
+        if let pls = json["playlists"] as? [[String: Any]] {
+            for p in pls {
+                let pid = (p["id"] as? String) ?? UUID().uuidString
+                let name = (p["name"] as? String) ?? (p["title"] as? String) ?? "Playlist"
+                let desc = p["description"] as? String
+                let cover = (p["cover"] as? String) ?? (p["cover_url"] as? String)
+                var trackItems: [DiscoveryTrack] = []
+                if let rawTracks = p["tracks"] as? [[String: Any]] {
+                    for t in rawTracks {
+                        if let id = t["id"] as? String, let title = t["title"] as? String {
+                            let art = (t["artist"] as? String) ?? "Unbekannt"
+                            let alb = t["album"] as? String
+                            let cov = (t["cover"] as? String) ?? (t["cover_url"] as? String)
+                            let dur = (t["duration"] as? String) ?? "0:00"
+                            let durSec = (t["durationSeconds"] as? Int) ?? 0
+                            let isExp = (t["isExplicit"] as? Bool) ?? false
+                            trackItems.append(DiscoveryTrack(
+                                id: id,
+                                title: title,
+                                artist: art,
+                                album: alb,
+                                duration: dur,
+                                durationSeconds: durSec,
+                                cover: cov,
+                                sourceUrl: nil,
+                                storageType: nil,
+                                sourceType: nil,
+                                isExplicit: isExp
+                            ))
+                        }
+                    }
+                }
+                resultPlaylists.append(DiscoveryPlaylistDetailData(
+                    id: pid,
+                    title: name,
+                    description: desc,
+                    cover: cover,
+                    heroArtwork: nil,
+                    motionVideo: nil,
+                    user: nil,
+                    nbTracks: trackItems.count,
+                    tracks: trackItems
+                ))
+            }
+        }
+
+        var resultFavorites: [Track] = []
+        if let favs = json["favorites"] as? [[String: Any]] {
+            for f in favs {
+                if let track = trackFromDictionary(f) {
+                    resultFavorites.append(track)
+                }
+            }
+        }
+
+        return (resultPlaylists, resultFavorites)
     }
 
     // MARK: - Synchronized Lyrics Retrieval (Feature #18)
@@ -2410,26 +2656,21 @@ public final class MusicService {
             return await cachedLibraryCollections()
         }
         let base = cleanURL(serverURL)
-        guard let url = URL(string: "\(base)/api/state") else { return await cachedLibraryCollections() }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5.0
-        request.setValue(currentDeviceId, forHTTPHeaderField: "X-Device-ID")
-        if let tok = token, !tok.isEmpty {
-            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            request.setValue(tok, forHTTPHeaderField: "x-session-token")
-        }
+        let stateRes = await fetchUserStateData(base: base, token: token, timeout: 5.0)
 
         var result = LibraryCollectionsData()
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return await cachedLibraryCollections()
+        guard stateRes.serverResponded,
+              let data = stateRes.data,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            if stateRes.hadTransportError {
+                await MainActor.run {
+                    SessionManager.shared.reportSuspectedConnectionFailure()
+                }
             }
+            return await cachedLibraryCollections()
+        }
 
-            if let pls = json["playlists"] as? [[String: Any]] {
+        if let pls = json["playlists"] as? [[String: Any]] {
                 for pl in pls {
                     guard let id = pl["id"] as? String else { continue }
                     let title = pl["name"] as? String ?? pl["title"] as? String ?? "Playlist"
@@ -2484,13 +2725,6 @@ public final class MusicService {
                 return OfflineDownloadManager.shared.mergeOfflinePlaylists(with: result.playlists)
             }
             return result
-        } catch {
-            print("MusicService.fetchLibraryCollections error: \(error)")
-            await MainActor.run {
-                SessionManager.shared.reportSuspectedConnectionFailure(error)
-            }
-            return await cachedLibraryCollections()
-        }
     }
 
     public func createFolder(name: String, parentFolderId: String? = nil, serverURL: String, token: String?) async -> LibraryFolder? {
@@ -2527,6 +2761,7 @@ public final class MusicService {
         do {
             let (_, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                await readCoordinator.invalidateState()
                 return LibraryFolder(id: folderId, name: trimmed, parentId: parentFolderId, color: nil)
             }
             return nil
@@ -2572,6 +2807,7 @@ public final class MusicService {
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             return false
         }
+        await readCoordinator.invalidateState()
         return true
     }
 
@@ -2838,6 +3074,7 @@ public final class MusicService {
             let plTitle = json["title"] as? String ?? trimmed
             let cover = json["cover_url"] as? String ?? json["cover"] as? String ?? ""
             let owner = json["owner_id"] as? String
+            await readCoordinator.invalidateState()
             return DiscoveryPlaylist(id: id, title: plTitle, cover: cover, nbTracks: 0, user: owner)
         } catch {
             return nil
@@ -2880,7 +3117,9 @@ public final class MusicService {
 
         do {
             let (_, response) = try await session.data(for: request)
-            return (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+            let ok = (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+            if ok { await readCoordinator.invalidateState() }
+            return ok
         } catch {
             return false
         }
@@ -2903,7 +3142,9 @@ public final class MusicService {
 
         do {
             let (_, response) = try await session.data(for: request)
-            return (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+            let ok = (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+            if ok { await readCoordinator.invalidateState() }
+            return ok
         } catch {
             return false
         }

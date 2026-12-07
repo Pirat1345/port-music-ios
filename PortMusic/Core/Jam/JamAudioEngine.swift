@@ -402,11 +402,13 @@ public final class JamAudioEngine {
         var req = URLRequest(url: url)
         req.timeoutInterval = 4.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.setValue("PortMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("PortMusic-iOS", forHTTPHeaderField: "User-Agent")
+        req.setValue("iPhone", forHTTPHeaderField: "X-Device-Model")
         if PortOriginSecurity.isSameServerOrigin(url, serverURL: serverURL),
            let tok = token, !tok.isEmpty {
             req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             req.setValue(tok, forHTTPHeaderField: "x-session-token")
+            req.setValue(AuthService.shared.deviceId, forHTTPHeaderField: "X-Device-ID")
         }
 
         let config = URLSessionConfiguration.default

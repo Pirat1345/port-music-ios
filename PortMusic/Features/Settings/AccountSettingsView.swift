@@ -442,7 +442,7 @@ public struct AccountSettingsView: View {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
             if (200...299).contains(code) {
                 PortImageCache.shared.clearAllCache()
-                await sessionManager.refreshUserProfile()
+                await sessionManager.refreshUserProfile(force: true)
                 await MainActor.run {
                     avatarSuccess = true
                     avatarMessage = "Profilbild aktualisiert."
@@ -484,7 +484,7 @@ public struct AccountSettingsView: View {
             let (data, resp) = try await PortOriginSecurity.sharedPolicySession.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
             if (200...299).contains(code) {
-                await sessionManager.refreshUserProfile()
+                await sessionManager.refreshUserProfile(force: true)
                 await MainActor.run {
                     emailConfirmPassword = ""
                     profileSuccess = true

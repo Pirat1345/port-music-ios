@@ -62,6 +62,9 @@ public final class SessionManager: ObservableObject {
     private var lastPathSatisfied: Bool = true
     private var lastPolicyBlocked: Bool = false
     private var isProbingReconnect: Bool = false
+    private var inFlightAuthCheckTask: Task<UserProfile, Error>?
+    private var lastVerifiedAuthAt: Date?
+    private var inFlightOnlineSyncTask: Task<Void, Never>?
 
     public var currentToken: String? {
         if let kc = KeychainHelper.shared.getToken(), !kc.isEmpty {
@@ -332,7 +335,7 @@ public final class SessionManager: ObservableObject {
         }
 
         do {
-            let profile = try await AuthService.shared.checkAuth(serverURL: storedURL, token: token, timeout: 3.5)
+            let profile = try await performCoalescedCheckAuth(serverURL: storedURL, token: token, timeout: 3.5)
             self.currentUser = profile
             self.isAuthenticated = true
             self.isOfflineMode = false
@@ -375,7 +378,7 @@ public final class SessionManager: ObservableObject {
         defer { isProbingReconnect = false }
 
         do {
-            let profile = try await AuthService.shared.checkAuth(serverURL: storedURL, token: token, timeout: 4.0)
+            let profile = try await performCoalescedCheckAuth(serverURL: storedURL, token: token, timeout: 4.0)
             guard allowsOnlineRequests else {
                 self.isOfflineMode = true
                 return false
@@ -405,19 +408,50 @@ public final class SessionManager: ObservableObject {
         }
     }
 
+    private func performCoalescedCheckAuth(serverURL: String, token: String, timeout: TimeInterval) async throws -> UserProfile {
+        if let existing = inFlightAuthCheckTask {
+            return try await existing.value
+        }
+        let task = Task<UserProfile, Error> {
+            try await AuthService.shared.checkAuth(serverURL: serverURL, token: token, timeout: timeout)
+        }
+        inFlightAuthCheckTask = task
+        do {
+            let profile = try await task.value
+            inFlightAuthCheckTask = nil
+            lastVerifiedAuthAt = Date()
+            return profile
+        } catch {
+            inFlightAuthCheckTask = nil
+            throw error
+        }
+    }
+
     private func handleOnlineSyncAfterReconnect(serverURL: String, token: String) async {
         guard allowsOnlineRequests else { return }
-        await MusicService.shared.syncListeningStatsWithServer(serverURL: serverURL, token: token)
-        let syncedHistory = await MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
-        await MainActor.run {
+        if let existing = inFlightOnlineSyncTask {
+            await existing.value
+            return
+        }
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self, self.allowsOnlineRequests else { return }
+            await MusicService.shared.syncListeningStatsWithServer(serverURL: serverURL, token: token)
+            let syncedHistory = await MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
             AudioPlayerManager.shared.mergeServerHistory(syncedHistory)
+            await FavoritesManager.shared.syncPendingWithServer(serverURL: serverURL, token: token)
+            let syncedFavorites = await MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
+            if self.allowsDownloads {
+                await OfflineDownloadManager.shared.syncSavedPlaylistsOnReconnect(
+                    serverURL: serverURL,
+                    token: token,
+                    prefetchedFavorites: syncedFavorites
+                )
+            }
+            await OfflineDownloadManager.shared.repairMissingLyricsIfNeeded(serverURL: serverURL, token: token)
         }
-        await FavoritesManager.shared.syncPendingWithServer(serverURL: serverURL, token: token)
-        _ = await MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
-        if allowsDownloads {
-            await OfflineDownloadManager.shared.syncSavedPlaylistsOnReconnect(serverURL: serverURL, token: token)
-        }
-        await OfflineDownloadManager.shared.repairMissingLyricsIfNeeded(serverURL: serverURL, token: token)
+        inFlightOnlineSyncTask = task
+        await task.value
+        inFlightOnlineSyncTask = nil
     }
 
     public func setOfflineMode(_ offline: Bool) {
@@ -518,6 +552,12 @@ public final class SessionManager: ObservableObject {
         clearCachedUserProfile()
         clearAllLocalUserData()
 
+        inFlightAuthCheckTask?.cancel()
+        inFlightAuthCheckTask = nil
+        lastVerifiedAuthAt = nil
+        inFlightOnlineSyncTask?.cancel()
+        inFlightOnlineSyncTask = nil
+
         self.currentUser = nil
         self.isAuthenticated = false
         self.isOfflineMode = false
@@ -537,12 +577,18 @@ public final class SessionManager: ObservableObject {
         self.serverURL = normalized.isEmpty ? nil : normalized
     }
 
-    public func refreshUserProfile() async {
+    public func refreshUserProfile(force: Bool = false) async {
         guard allowsOnlineRequests else { return }
+        if !force,
+           inFlightAuthCheckTask == nil,
+           let last = lastVerifiedAuthAt,
+           Date().timeIntervalSince(last) < 10.0 {
+            return
+        }
         guard let storedURL = serverURL ?? UserDefaults.standard.string(forKey: serverURLStorageKey),
               let token = currentToken, !token.isEmpty else { return }
         do {
-            let profile = try await AuthService.shared.checkAuth(serverURL: storedURL, token: token, timeout: 4.5)
+            let profile = try await performCoalescedCheckAuth(serverURL: storedURL, token: token, timeout: 4.5)
             self.currentUser = profile
             self.isOfflineMode = false
             cacheUserProfile(profile)

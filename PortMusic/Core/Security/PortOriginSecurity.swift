@@ -145,6 +145,10 @@ public enum PortOriginSecurity {
         let cfg = ephemeral ? URLSessionConfiguration.ephemeral : URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = timeoutRequest
         cfg.timeoutIntervalForResource = timeoutResource
+        cfg.httpAdditionalHeaders = [
+            "User-Agent": "PortMusic-iOS",
+            "X-Device-Model": "iPhone"
+        ]
         PortNetworkFirewall.applyPolicy(to: cfg, isDownload: isDownload)
         return URLSession(configuration: cfg, delegate: PortRedirectStrippingDelegate.shared, delegateQueue: nil)
     }

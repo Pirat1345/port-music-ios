@@ -26,6 +26,7 @@ public struct HomeView: View {
     @State private var radarTracks: [Track] = []
 
     @State private var isLoading: Bool = true
+    @State private var isLoadHomeRunning: Bool = false
     @State private var errorMessage: String? = nil
     @State private var showSettingsSheet: Bool = false
 
@@ -81,7 +82,7 @@ public struct HomeView: View {
                 .padding(.top, scrollHeaderWithContent ? 4 : 8)
             }
             .refreshable {
-                await loadHomeData()
+                await loadHomeData(forceRefresh: true)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if !scrollHeaderWithContent {
@@ -1681,13 +1682,20 @@ public struct HomeView: View {
     }
 
     // MARK: - API Abruf & Personalisierte Anreicherung
-    private func loadHomeData() async {
+    @MainActor
+    private func loadHomeData(forceRefresh: Bool = false) async {
         guard SessionManager.shared.allowsOnlineRequests else {
-            await MainActor.run {
-                self.isLoading = false
-            }
+            self.isLoading = false
             return
         }
+        guard !isLoadHomeRunning else { return }
+        isLoadHomeRunning = true
+        defer { isLoadHomeRunning = false }
+
+        if forceRefresh {
+            MusicService.shared.invalidateStartupReadCaches()
+        }
+
         isLoading = true
         errorMessage = nil
 
@@ -1696,7 +1704,7 @@ public struct HomeView: View {
 
         async let discoveryFetch = MusicService.shared.fetchHomeDiscovery(serverURL: serverURL, token: token)
         async let historyFetch = MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
-        async let favoritesFetch = MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
+        async let favoritesFetch = MusicService.shared.fetchFavorites(serverURL: serverURL, token: token, forceRefresh: forceRefresh)
         async let playlistsFetch = MusicService.shared.fetchPlaylists(serverURL: serverURL, token: token)
 
         let (discoveryRes, historyRes, favsRes, plsRes) = await (discoveryFetch, historyFetch, favoritesFetch, playlistsFetch)
@@ -1791,26 +1799,46 @@ public struct HomeView: View {
             )
         }
 
-        // 2. Top-Künstler Deep Cuts & Release Radar (mit echten aufgelösten Song-IDs statt Album-IDs)
+        // 2. Top-Künstler Deep Cuts & Release Radar (parallel + In-Memory-Cache für Artist & Album)
         var spotlightResult: (name: String, tracks: [Track])? = nil
         var radarCandidates: [(item: DiscoveryArtistAlbumItem, fallbackArtistPic: String?)] = []
         let currentYear = Calendar.current.component(.year, from: Date())
+        let targetArtists = Array(topArtists.prefix(3).enumerated())
 
-        for (idx, artistName) in topArtists.prefix(3).enumerated() {
-            if let detail = await MusicService.shared.fetchArtist(name: artistName, serverURL: serverURL, token: token) {
-                if idx == 0 && !detail.topTracks.isEmpty {
-                    let mapped = detail.topTracks.map { $0.toTrack(fallbackCover: detail.picture, fallbackAlbum: detail.name) }
-                    spotlightResult = (name: detail.name, tracks: mapped)
+        var fetchedArtistsByIndex: [(Int, DiscoveryArtistDetailData)] = []
+        await withTaskGroup(of: (Int, DiscoveryArtistDetailData?).self) { group in
+            for (idx, artistName) in targetArtists {
+                group.addTask {
+                    let detail = await MusicService.shared.fetchArtist(
+                        name: artistName,
+                        serverURL: serverURL,
+                        token: token,
+                        useMemoryCache: true
+                    )
+                    return (idx, detail)
                 }
+            }
+            for await (idx, detail) in group {
+                if let detail {
+                    fetchedArtistsByIndex.append((idx, detail))
+                }
+            }
+        }
+        fetchedArtistsByIndex.sort { $0.0 < $1.0 }
 
-                let recentItems = detail.singles + detail.albums
-                var addedForArtist = 0
-                for item in recentItems {
-                    if let y = item.year, y >= currentYear - 1 {
-                        radarCandidates.append((item: item, fallbackArtistPic: detail.picture))
-                        addedForArtist += 1
-                        if addedForArtist >= 2 { break }
-                    }
+        for (idx, detail) in fetchedArtistsByIndex {
+            if idx == 0 && !detail.topTracks.isEmpty {
+                let mapped = detail.topTracks.map { $0.toTrack(fallbackCover: detail.picture, fallbackAlbum: detail.name) }
+                spotlightResult = (name: detail.name, tracks: mapped)
+            }
+
+            let recentItems = detail.singles + detail.albums
+            var addedForArtist = 0
+            for item in recentItems {
+                if let y = item.year, y >= currentYear - 1 {
+                    radarCandidates.append((item: item, fallbackArtistPic: detail.picture))
+                    addedForArtist += 1
+                    if addedForArtist >= 2 { break }
                 }
             }
         }
@@ -1819,7 +1847,12 @@ public struct HomeView: View {
         await withTaskGroup(of: Track?.self) { group in
             for cand in radarCandidates.prefix(6) {
                 group.addTask {
-                    if let albumDetail = await MusicService.shared.fetchAlbum(id: cand.item.id, serverURL: serverURL, token: token),
+                    if let albumDetail = await MusicService.shared.fetchAlbum(
+                        id: cand.item.id,
+                        serverURL: serverURL,
+                        token: token,
+                        useMemoryCache: true
+                    ),
                        let firstTrack = albumDetail.tracks.first {
                         return firstTrack.toTrack(
                             fallbackCover: albumDetail.cover ?? cand.item.cover ?? cand.fallbackArtistPic,

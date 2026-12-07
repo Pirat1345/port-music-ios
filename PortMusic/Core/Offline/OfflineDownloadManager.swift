@@ -98,6 +98,10 @@ public final class OfflineDownloadManager: ObservableObject {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 45.0
         cfg.timeoutIntervalForResource = 300.0
+        cfg.httpAdditionalHeaders = [
+            "User-Agent": "PortMusic-iOS",
+            "X-Device-Model": "iPhone"
+        ]
         PortNetworkFirewall.applyPolicy(to: cfg, isDownload: true)
         return URLSession(configuration: cfg, delegate: PortRedirectStrippingDelegate.shared, delegateQueue: nil)
     }()
@@ -859,21 +863,36 @@ public final class OfflineDownloadManager: ObservableObject {
         }
     }
 
-    public func syncSavedPlaylistsOnReconnect(serverURL: String, token: String?) async {
+    public func syncSavedPlaylistsOnReconnect(
+        serverURL: String,
+        token: String?,
+        prefetchedFavorites: [Track]? = nil
+    ) async {
         let base = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard !base.isEmpty, SessionManager.shared.allowsDownloads else { return }
 
         let markedMetas = playlistMetas.values.filter(\.autoSync)
         guard !markedMetas.isEmpty else { return }
 
-        let (statePlaylists, _) = await MusicService.shared.fetchUserState(serverURL: base, token: token)
-        let stateById = Dictionary(uniqueKeysWithValues: statePlaylists.map { ($0.id, $0) })
+        let needsNonFavoritesState = markedMetas.contains { $0.id != "liked_songs" }
+        let stateById: [String: DiscoveryPlaylistDetailData]
+        if needsNonFavoritesState {
+            let (statePlaylists, _) = await MusicService.shared.fetchUserState(serverURL: base, token: token)
+            stateById = Dictionary(uniqueKeysWithValues: statePlaylists.map { ($0.id, $0) })
+        } else {
+            stateById = [:]
+        }
 
         for meta in markedMetas {
             if !SessionManager.shared.allowsDownloads { break }
 
             if meta.id == "liked_songs" {
-                let favs = await MusicService.shared.fetchFavorites(serverURL: base, token: token)
+                let favs: [Track]
+                if let prefetched = prefetchedFavorites {
+                    favs = prefetched
+                } else {
+                    favs = await MusicService.shared.fetchFavorites(serverURL: base, token: token)
+                }
                 if !favs.isEmpty {
                     syncPlaylistIfMarked(
                         playlistId: meta.id,

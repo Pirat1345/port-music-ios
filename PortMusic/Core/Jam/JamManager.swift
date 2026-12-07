@@ -217,7 +217,9 @@ public final class JamManager: ObservableObject {
         req.timeoutInterval = 10.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("PortMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("PortMusic-iOS", forHTTPHeaderField: "User-Agent")
+        req.setValue("iPhone", forHTTPHeaderField: "X-Device-Model")
+        req.setValue(AuthService.shared.deviceId, forHTTPHeaderField: "X-Device-ID")
         PortOriginSecurity.attachSessionAuthIfSameOrigin(
             to: &req,
             token: SessionManager.shared.currentToken,
@@ -526,7 +528,9 @@ public final class JamManager: ObservableObject {
 
         var request = URLRequest(url: wsURL)
         request.timeoutInterval = 10.0
-        request.setValue("PortMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("PortMusic-iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue("iPhone", forHTTPHeaderField: "X-Device-Model")
+        request.setValue(AuthService.shared.deviceId, forHTTPHeaderField: "X-Device-ID")
         if let tok = SessionManager.shared.currentToken, !tok.isEmpty {
             request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
         }
