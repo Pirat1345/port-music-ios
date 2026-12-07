@@ -197,6 +197,9 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
     public let isLive: Bool // Invariante: Immer false fuer Musik-Tracks
     public let isExplicit: Bool
     public let sourceUrl: String?
+    public let genre: String?
+    public let releaseYear: Int?
+    public let mediaType: String?
 
     public var resolvedArtists: [String] {
         PortArtistParser.resolve(displayArtist: artist, explicitArtists: artists)
@@ -213,7 +216,10 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         coverUrl: String? = nil,
         isLive: Bool = false,
         isExplicit: Bool = false,
-        sourceUrl: String? = nil
+        sourceUrl: String? = nil,
+        genre: String? = nil,
+        releaseYear: Int? = nil,
+        mediaType: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -226,6 +232,9 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         self.isLive = isLive
         self.isExplicit = isExplicit
         self.sourceUrl = sourceUrl
+        self.genre = genre
+        self.releaseYear = releaseYear
+        self.mediaType = mediaType
     }
 
     public var cover: String? { coverUrl }
@@ -242,6 +251,11 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         case explicitContent = "explicit_content"
         case sourceUrl
         case sourceUrlSnake = "source_url"
+        case genre
+        case releaseYear
+        case releaseYearSnake = "release_year"
+        case mediaType
+        case mediaTypeSnake = "media_type"
     }
 
     public init(from decoder: Decoder) throws {
@@ -330,6 +344,11 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         self.isExplicit = exp ?? false
         self.sourceUrl = (try? container.decodeIfPresent(String.self, forKey: .sourceUrl))
             ?? (try? container.decodeIfPresent(String.self, forKey: .sourceUrlSnake))
+        self.genre = try? container.decodeIfPresent(String.self, forKey: .genre)
+        self.releaseYear = (try? container.decodeIfPresent(Int.self, forKey: .releaseYear))
+            ?? (try? container.decodeIfPresent(Int.self, forKey: .releaseYearSnake))
+        self.mediaType = (try? container.decodeIfPresent(String.self, forKey: .mediaType))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .mediaTypeSnake))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -345,6 +364,9 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
         try container.encode(isLive, forKey: .isLive)
         try container.encode(isExplicit, forKey: .isExplicit)
         try container.encodeIfPresent(sourceUrl, forKey: .sourceUrl)
+        try container.encodeIfPresent(genre, forKey: .genre)
+        try container.encodeIfPresent(releaseYear, forKey: .releaseYear)
+        try container.encodeIfPresent(mediaType, forKey: .mediaType)
     }
 }
 
@@ -362,6 +384,8 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
     public let storageType: String?
     public let sourceType: String?
     public let isExplicit: Bool?
+    public let genre: String?
+    public let releaseYear: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, name, artist, artists, album, duration, durationSeconds
@@ -377,6 +401,9 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         case isExplicit = "is_explicit"
         case isExplicitAlt = "isExplicit"
         case explicitContent = "explicit_content"
+        case genre
+        case releaseYear
+        case releaseYearSnake = "release_year"
     }
 
     public init(
@@ -391,7 +418,9 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         sourceUrl: String? = nil,
         storageType: String? = nil,
         sourceType: String? = nil,
-        isExplicit: Bool? = nil
+        isExplicit: Bool? = nil,
+        genre: String? = nil,
+        releaseYear: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -405,6 +434,8 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         self.storageType = storageType
         self.sourceType = sourceType
         self.isExplicit = isExplicit
+        self.genre = genre
+        self.releaseYear = releaseYear
     }
 
     public init(from decoder: Decoder) throws {
@@ -480,6 +511,9 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         self.isExplicit = (try? container.decodeIfPresent(Bool.self, forKey: .isExplicit))
             ?? (try? container.decodeIfPresent(Bool.self, forKey: .isExplicitAlt))
             ?? (try? container.decodeIfPresent(Bool.self, forKey: .explicitContent))
+        self.genre = try? container.decodeIfPresent(String.self, forKey: .genre)
+        self.releaseYear = (try? container.decodeIfPresent(Int.self, forKey: .releaseYear))
+            ?? (try? container.decodeIfPresent(Int.self, forKey: .releaseYearSnake))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -496,6 +530,8 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
         try container.encodeIfPresent(storageType, forKey: .storageType)
         try container.encodeIfPresent(sourceType, forKey: .sourceType)
         try container.encodeIfPresent(isExplicit, forKey: .isExplicit)
+        try container.encodeIfPresent(genre, forKey: .genre)
+        try container.encodeIfPresent(releaseYear, forKey: .releaseYear)
     }
 
     public func toTrack() -> Track {
@@ -509,7 +545,10 @@ public struct DiscoveryTrack: Codable, Identifiable, Equatable {
             durationSeconds: Double(durationSeconds ?? 0),
             coverUrl: cover,
             isLive: false,
-            isExplicit: isExplicit ?? false
+            isExplicit: isExplicit ?? false,
+            sourceUrl: sourceUrl,
+            genre: genre,
+            releaseYear: releaseYear
         )
     }
 }
@@ -525,6 +564,8 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
     public let cover: String?
     public let rank: Int?
     public let isExplicit: Bool?
+    public let genre: String?
+    public let releaseYear: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, name, artist, artists, album, duration, durationSeconds
@@ -533,6 +574,9 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         case rank
         case isExplicit = "is_explicit"
         case isExplicitAlt = "isExplicit"
+        case genre
+        case releaseYear
+        case releaseYearSnake = "release_year"
     }
 
     public init(
@@ -545,7 +589,9 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         durationSeconds: Int? = nil,
         cover: String? = nil,
         rank: Int? = nil,
-        isExplicit: Bool? = nil
+        isExplicit: Bool? = nil,
+        genre: String? = nil,
+        releaseYear: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -557,6 +603,8 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         self.cover = cover
         self.rank = rank
         self.isExplicit = isExplicit
+        self.genre = genre
+        self.releaseYear = releaseYear
     }
 
     public init(from decoder: Decoder) throws {
@@ -603,6 +651,9 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         self.rank = try? container.decodeIfPresent(Int.self, forKey: .rank)
         self.isExplicit = (try? container.decodeIfPresent(Bool.self, forKey: .isExplicit))
             ?? (try? container.decodeIfPresent(Bool.self, forKey: .isExplicitAlt))
+        self.genre = try? container.decodeIfPresent(String.self, forKey: .genre)
+        self.releaseYear = (try? container.decodeIfPresent(Int.self, forKey: .releaseYear))
+            ?? (try? container.decodeIfPresent(Int.self, forKey: .releaseYearSnake))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -617,6 +668,8 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
         try container.encodeIfPresent(cover, forKey: .cover)
         try container.encodeIfPresent(rank, forKey: .rank)
         try container.encodeIfPresent(isExplicit, forKey: .isExplicit)
+        try container.encodeIfPresent(genre, forKey: .genre)
+        try container.encodeIfPresent(releaseYear, forKey: .releaseYear)
     }
 
     public func toTrack() -> Track {
@@ -630,7 +683,9 @@ public struct DiscoveryChartTrack: Codable, Identifiable {
             durationSeconds: Double(durationSeconds ?? 0),
             coverUrl: cover,
             isLive: false,
-            isExplicit: isExplicit ?? false
+            isExplicit: isExplicit ?? false,
+            genre: genre,
+            releaseYear: releaseYear
         )
     }
 }
@@ -658,9 +713,33 @@ public struct DiscoveryPosterPick: Codable, Identifiable {
     public let cover: String
     public let kind: String
     public let targetUrl: String
+    public let track: DiscoveryTrack?
+
+    public init(
+        id: String,
+        tag: String,
+        title: String,
+        subtitle: String,
+        cover: String,
+        kind: String,
+        targetUrl: String,
+        track: DiscoveryTrack? = nil
+    ) {
+        self.id = id
+        self.tag = tag
+        self.title = title
+        self.subtitle = subtitle
+        self.cover = cover
+        self.kind = kind
+        self.targetUrl = targetUrl
+        self.track = track
+    }
 
     public func toTrack() -> Track {
-        Track(
+        if let tr = track {
+            return tr.toTrack()
+        }
+        return Track(
             id: id,
             title: title,
             artist: subtitle,
@@ -775,6 +854,15 @@ public struct DiscoveryMoodGenre: Codable, Identifiable {
     public let bgColor: String
 }
 
+public struct DiscoveryPersonalShelf: Codable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let title: String
+    public let subtitle: String
+    public let genre: String?
+    public let tracks: [DiscoveryTrack]
+}
+
 public struct DiscoveryHomeResponse: Codable {
     public let topPicks: [DiscoveryPosterPick]?
     public let trendingEverywhere: [DiscoveryTrack]?
@@ -786,6 +874,7 @@ public struct DiscoveryHomeResponse: Codable {
     public let trendingArtists: [DiscoveryArtist]?
     public let trendingAlbums: [DiscoveryAlbum]?
     public let moodsAndGenres: [DiscoveryMoodGenre]?
+    public let personalShelves: [DiscoveryPersonalShelf]?
 }
 
 public struct DiscoverySearchResponse: Codable {
@@ -809,12 +898,15 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
     public let rank: Int?
     public let trackNumber: Int?
     public let sourceUrl: String?
+    public let genre: String?
+    public let releaseYear: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, artists, album, duration, durationSeconds
         case duration_seconds, duration_secs
         case cover, isExplicit = "is_explicit", isExplicitAlt = "isExplicit", rank, trackNumber
         case sourceUrl, source_url
+        case genre, releaseYear, releaseYearSnake = "release_year"
     }
 
     public init(
@@ -829,7 +921,9 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         isExplicit: Bool? = false,
         rank: Int? = nil,
         trackNumber: Int? = nil,
-        sourceUrl: String? = nil
+        sourceUrl: String? = nil,
+        genre: String? = nil,
+        releaseYear: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -843,6 +937,8 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         self.rank = rank
         self.trackNumber = trackNumber
         self.sourceUrl = sourceUrl
+        self.genre = genre
+        self.releaseYear = releaseYear
     }
 
     public init(from decoder: Decoder) throws {
@@ -891,6 +987,9 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         trackNumber = try container.decodeIfPresent(Int.self, forKey: .trackNumber)
         sourceUrl = (try? container.decodeIfPresent(String.self, forKey: .sourceUrl))
             ?? (try? container.decodeIfPresent(String.self, forKey: .source_url))
+        genre = try? container.decodeIfPresent(String.self, forKey: .genre)
+        releaseYear = (try? container.decodeIfPresent(Int.self, forKey: .releaseYear))
+            ?? (try? container.decodeIfPresent(Int.self, forKey: .releaseYearSnake))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -907,6 +1006,8 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
         try container.encodeIfPresent(rank, forKey: .rank)
         try container.encodeIfPresent(trackNumber, forKey: .trackNumber)
         try container.encodeIfPresent(sourceUrl, forKey: .sourceUrl)
+        try container.encodeIfPresent(genre, forKey: .genre)
+        try container.encodeIfPresent(releaseYear, forKey: .releaseYear)
     }
 
     public func toTrack(fallbackCover: String? = nil, fallbackAlbum: String? = nil) -> Track {
@@ -928,7 +1029,9 @@ public struct DiscoveryArtistTrackItem: Codable, Identifiable, Equatable {
             coverUrl: cover ?? fallbackCover,
             isLive: false,
             isExplicit: isExplicit ?? false,
-            sourceUrl: sourceUrl
+            sourceUrl: sourceUrl,
+            genre: genre,
+            releaseYear: releaseYear
         )
     }
 }
@@ -1902,6 +2005,183 @@ public struct PlaylistImportPreview: Codable {
     public let playlistOwner: String?
     public let trackCount: Int
     public let tracks: [DiscoveryTrack]
+}
+
+// MARK: - Event-Ledger Analytics & Search Suggestions DTOs
+public struct ListeningEventPayload: Codable, Equatable {
+    public let clientEventId: String
+    public var deviceId: String?
+    public var deviceName: String?
+    public var mediaType: String
+    public var isLive: Bool
+    public var trackId: String
+    public var title: String
+    public var artist: String
+    public var artists: [String]?
+    public var album: String?
+    public var cover: String?
+    public var genre: String?
+    public var releaseYear: Int?
+    public var source: String?
+    public var startedAt: Int64
+    public var endedAt: Int64?
+    public var tzOffsetMin: Int?
+    public var trackDurationSec: Double?
+    public var listenedSec: Double
+    public var outcome: String
+    public var clientVersion: String?
+}
+
+public struct StatsSummaryKPIs: Codable {
+    public let totalListenSec: Double
+    public let qualifiedPlays: Int
+    public let completePlays: Int
+    public let skipCount: Int
+    public let uniqueTracks: Int
+    public let uniqueArtists: Int
+    public let completionRate: Double
+    public let skipRate: Double
+    public let avgActiveDaySec: Double
+    public let currentStreakDays: Int
+    public let longestStreakDays: Int
+    public let discoveryRatio: Double
+    public let radioListenSec: Double
+    public let podcastListenSec: Double
+}
+
+public struct StatsSummaryTopTrack: Codable, Identifiable {
+    public var id: String { "\(canonicalKey)::\(trackId)" }
+    public let canonicalKey: String
+    public let trackId: String
+    public let title: String
+    public let artist: String
+    public let artists: [String]?
+    public let album: String?
+    public let genre: String?
+    public let cover: String
+    public let durationSec: Double?
+    public let qualifiedPlays: Int
+    public let completePlays: Int
+    public let skipCount: Int
+    public let totalListenSec: Double
+    public let lastPlayedAt: Int64
+
+    public func toTrack() -> Track {
+        let durSec = durationSec ?? 0
+        let durStr = durSec > 0 ? String(format: "%d:%02d", Int(durSec) / 60, Int(durSec) % 60) : "0:00"
+        return Track(
+            id: trackId,
+            title: title,
+            artist: artist,
+            artists: artists,
+            album: album,
+            duration: durStr,
+            durationSeconds: durSec,
+            coverUrl: cover,
+            isLive: false,
+            isExplicit: false,
+            genre: genre
+        )
+    }
+}
+
+public struct StatsSummaryTopArtist: Codable, Identifiable {
+    public var id: String { artistKey }
+    public let artistKey: String
+    public let artistName: String
+    public let qualifiedPlays: Int
+    public let completePlays: Int
+    public let uniqueTracksPlayed: Int
+    public let totalListenSec: Double
+    public let lastPlayedAt: Int64
+}
+
+public struct StatsSummaryTopGenre: Codable, Identifiable {
+    public var id: String { genreKey }
+    public let genreKey: String
+    public let genreLabel: String
+    public let qualifiedPlays: Int
+    public let totalListenSec: Double
+    public let sharePercent: Double
+}
+
+public struct StatsSummaryHistoryItem: Codable, Identifiable {
+    public let id: Int64
+    public let trackId: String
+    public let canonicalKey: String
+    public let title: String
+    public let artist: String
+    public let artists: [String]?
+    public let album: String?
+    public let cover: String
+    public let genre: String?
+    public let releaseYear: Int?
+    public let trackDurationSec: Double?
+    public let listenedSec: Double
+    public let outcome: String
+    public let isQualifiedPlay: Bool
+    public let deviceId: String
+    public let deviceName: String
+    public let startedAt: Int64
+
+    public func toTrack() -> Track {
+        let durSec = trackDurationSec ?? 0
+        let durStr = durSec > 0 ? String(format: "%d:%02d", Int(durSec) / 60, Int(durSec) % 60) : "0:00"
+        return Track(
+            id: trackId,
+            title: title,
+            artist: artist,
+            artists: artists,
+            album: album,
+            duration: durStr,
+            durationSeconds: durSec,
+            coverUrl: cover,
+            isLive: false,
+            isExplicit: false,
+            genre: genre,
+            releaseYear: releaseYear
+        )
+    }
+}
+
+public struct StatsSummaryTimeOfDay: Codable {
+    public let morningSec: Double
+    public let afternoonSec: Double
+    public let eveningSec: Double
+    public let nightSec: Double
+    public let hourlySec: [Double]?
+}
+
+public struct StatsSummaryResponse: Codable {
+    public let range: String
+    public let currentDeviceId: String?
+    public let kpis: StatsSummaryKPIs
+    public let topTracks: [StatsSummaryTopTrack]
+    public let topArtists: [StatsSummaryTopArtist]
+    public let topGenres: [StatsSummaryTopGenre]
+    public let timeOfDay: StatsSummaryTimeOfDay?
+    public let recentHistory: [StatsSummaryHistoryItem]
+}
+
+public struct SearchSuggestionTopGenre: Codable, Identifiable {
+    public var id: String { genreKey }
+    public let genreKey: String
+    public let genreLabel: String
+    public let qualifiedPlays: Int
+    public let totalListenSec: Double
+}
+
+public struct SearchSuggestionHistoryItem: Codable, Identifiable {
+    public var id: String { "\(query.lowercased())::\(searchedAt)" }
+    public let query: String
+    public let clickedTrackId: String?
+    public let clickedCanonicalKey: String?
+    public let searchedAt: Int64
+}
+
+public struct SearchSuggestionsResponse: Codable {
+    public let topGenres: [SearchSuggestionTopGenre]
+    public let recentSearches: [SearchSuggestionHistoryItem]
 }
 
 

@@ -82,6 +82,7 @@
 		002000AD4249B0BEA12A9AA2 /* LoggedInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000ADD35A7547E1ED60B5 /* LoggedInView.swift */; };
 		002000AED1374AA57E1980CE /* ProfileSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000AE5232B12773D66C96 /* ProfileSettingsView.swift */; };
 		002000AFE265B18A34158DFB /* UserPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000AFA0AC26DB00505265 /* UserPageView.swift */; };
+		002000D1F4A2B8C90E3D7711 /* StatsSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000D1F4A2B8C90E3D7711 /* StatsSummaryView.swift */; };
 		002000B0C6184CF82B56C6FF /* RadioBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000B079D9B0C6D04BA293 /* RadioBrowserView.swift */; };
 		002000B1537D86F1698311F5 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000B1FD652643E961C9BE /* SearchView.swift */; };
 		002000B260CD1B9871AAD782 /* ServerSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000B216724BEACBF9D712 /* ServerSetupView.swift */; };
@@ -190,6 +191,7 @@
 		001000ADD35A7547E1ED60B5 /* LoggedInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LoggedInView.swift"; sourceTree = "<group>"; };
 		001000AE5232B12773D66C96 /* ProfileSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProfileSettingsView.swift"; sourceTree = "<group>"; };
 		001000AFA0AC26DB00505265 /* UserPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserPageView.swift"; sourceTree = "<group>"; };
+		001000D1F4A2B8C90E3D7711 /* StatsSummaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StatsSummaryView.swift"; sourceTree = "<group>"; };
 		001000B079D9B0C6D04BA293 /* RadioBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RadioBrowserView.swift"; sourceTree = "<group>"; };
 		001000B1FD652643E961C9BE /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SearchView.swift"; sourceTree = "<group>"; };
 		001000B216724BEACBF9D712 /* ServerSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ServerSetupView.swift"; sourceTree = "<group>"; };
@@ -418,6 +420,7 @@
 			children = (
 				001000ADD35A7547E1ED60B5 /* LoggedInView.swift */,
 				001000AE5232B12773D66C96 /* ProfileSettingsView.swift */,
+				001000D1F4A2B8C90E3D7711 /* StatsSummaryView.swift */,
 			);
 			path = "Profile";
 			sourceTree = "<group>";
@@ -698,6 +701,7 @@
 				002000AD4249B0BEA12A9AA2 /* LoggedInView.swift in Sources */,
 				002000AED1374AA57E1980CE /* ProfileSettingsView.swift in Sources */,
 				002000AFE265B18A34158DFB /* UserPageView.swift in Sources */,
+				002000D1F4A2B8C90E3D7711 /* StatsSummaryView.swift in Sources */,
 				002000B0C6184CF82B56C6FF /* RadioBrowserView.swift in Sources */,
 				002000B1537D86F1698311F5 /* SearchView.swift in Sources */,
 				002000B260CD1B9871AAD782 /* ServerSetupView.swift in Sources */,

@@ -46,6 +46,7 @@ public struct ProfileSettingsView: View {
     @State private var isPingingServer: Bool = false
     @State private var isServerReachable: Bool? = nil
     @State private var pingDetail: String = "Prüfe..."
+    @State private var showStatsSheet: Bool = false
 
     public init(user: UserProfile, serverURL: String, onLogout: @escaping () -> Void) {
         self.user = user
@@ -68,6 +69,9 @@ public struct ProfileSettingsView: View {
 
                     // ── 1. BENUTZERPROFIL-KARTE ──
                     userProfileCard
+
+                    // ── 1b. HÖRSTATISTIKEN ──
+                    listeningStatsCard
 
                     // ── 2. SERVER & VERBINDUNG ──
                     serverStatusCard
@@ -94,6 +98,11 @@ public struct ProfileSettingsView: View {
         }
         .preferredColorScheme(.dark)
         .tint(.white)
+        .sheet(isPresented: $showStatsSheet) {
+            NavigationStack {
+                StatsSummaryView(serverURL: serverURL, showsDismissButton: true)
+            }
+        }
         .onAppear {
             if AudioQualityTier(rawValue: selectedAudioQuality) == nil {
                 selectedAudioQuality = AudioQualityTier.high.rawValue
@@ -189,6 +198,43 @@ public struct ProfileSettingsView: View {
         Text(String(user.username.prefix(1)).uppercased())
             .font(.system(size: 28, weight: .bold))
             .foregroundColor(PortColors.textPrimary)
+    }
+
+    // MARK: - 1b. Hörstatistiken
+    private var listeningStatsCard: some View {
+        Button(action: {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showStatsSheet = true
+        }) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Hörstatistiken")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                    Text("Hörzeit, Top-Genres, Künstler & Verlauf")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color.white.opacity(0.60))
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(Color.white.opacity(0.45))
+            }
+            .padding(18)
+            .glassCard(cornerRadius: 22)
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 
     // MARK: - 2. Server & Verbindungsstatus

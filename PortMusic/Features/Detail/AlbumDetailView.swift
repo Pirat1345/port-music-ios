@@ -439,13 +439,25 @@ public struct AlbumDetailView: View {
             mapped.shuffle()
         }
         if let first = mapped.first {
-            player.play(track: first, from: mapped, serverURL: serverURL)
+            player.play(
+                track: first,
+                from: mapped,
+                serverURL: serverURL,
+                sourceContext: "album",
+                queueId: "album:\(albumId)"
+            )
         }
     }
 
     private func playTrackFromAlbum(track: Track, allItems: [DiscoveryArtistTrackItem]) {
         let fullQueue = allItems.map { $0.toTrack(fallbackCover: displayCover, fallbackAlbum: displayTitle) }
-        player.play(track: track, from: fullQueue, serverURL: serverURL)
+        player.play(
+            track: track,
+            from: fullQueue,
+            serverURL: serverURL,
+            sourceContext: "album",
+            queueId: "album:\(albumId)"
+        )
     }
 
     private func loadFavoriteStatus() {

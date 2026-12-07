@@ -37,6 +37,10 @@ public struct SearchView: View {
     private let filterOptions = ["Top-Treffer", "Songs", "Künstler", "Alben", "Playlists"]
 
     @State private var recentSearches: [String] = []
+    @State private var topGenres: [SearchSuggestionTopGenre] = []
+    @State private var libraryArtistBoost: [String: Int] = [:]
+    @State private var libraryTrackBoost: [String: Int] = [:]
+    @State private var librarySkippedPenalty: [String: Int] = [:]
     @State private var categories: [BrowseCategoryItem] = BrowseCategoryItem.defaultCategories
     @State private var showSettingsSheet: Bool = false
 
@@ -163,6 +167,11 @@ public struct SearchView: View {
         .task {
             await initializeData()
         }
+        .onChange(of: sessionManager.allowsOnlineRequests) { allowed in
+            if allowed {
+                Task { await initializeData() }
+            }
+        }
         .onChange(of: searchQuery) { newValue in
             if !newValue.isEmpty && !isSearchActive {
                 isSearchActive = true
@@ -197,10 +206,15 @@ public struct SearchView: View {
 
         return Group {
             if trimmed.isEmpty {
-                if !recentSearches.isEmpty {
+                if !recentSearches.isEmpty || !topGenres.isEmpty {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 20) {
-                            recentSearchesSection
+                            if !topGenres.isEmpty {
+                                topGenresSuggestionsSection
+                            }
+                            if !recentSearches.isEmpty {
+                                recentSearchesSection
+                            }
                             Spacer(minLength: 160)
                         }
                         .padding(.top, 10)
@@ -497,6 +511,11 @@ public struct SearchView: View {
     // MARK: - Idle State (Zuletzt gesucht & Browse Categories)
     private var idleDiscoverView: some View {
         VStack(alignment: .leading, spacing: 28) {
+            // Deine Top-Genre-Mixe aus /api/search/suggestions
+            if !topGenres.isEmpty {
+                topGenresSuggestionsSection
+            }
+
             // Zuletzt gesucht / Suchverlauf
             if !recentSearches.isEmpty {
                 recentSearchesSection
@@ -504,6 +523,49 @@ public struct SearchView: View {
 
             // Kategorien entdecken (Alle 44 Kategorien im Octave 2:1 Banner-Design)
             browseCategoriesSection
+        }
+    }
+
+    private var topGenresSuggestionsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Deine Top-Genre-Mixe")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundColor(PortColors.textPrimary)
+                .padding(.horizontal, 20)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(topGenres.prefix(10)) { genre in
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            isSearchActive = true
+                            searchQuery = genre.genreLabel
+                            isSearchFieldFocused = false
+                            submitSearch(query: genre.genreLabel)
+                        }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(Color.white.opacity(0.75))
+                                Text(genre.genreLabel)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
         }
     }
 
@@ -735,7 +797,13 @@ public struct SearchView: View {
                                                         let trks = detail.tracks.map { $0.toTrack() }
                                                         if let first = trks.first {
                                                             await MainActor.run {
-                                                                player.play(track: first, from: trks, serverURL: serverURL)
+                                                                player.play(
+                                                                    track: first,
+                                                                    from: trks,
+                                                                    serverURL: serverURL,
+                                                                    sourceContext: "album",
+                                                                    queueId: "album:\(album.id)"
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -776,7 +844,13 @@ public struct SearchView: View {
                                                         let trks = detail.tracks.map { $0.toTrack() }
                                                         if let first = trks.first {
                                                             await MainActor.run {
-                                                                player.play(track: first, from: trks, serverURL: serverURL)
+                                                                player.play(
+                                                                    track: first,
+                                                                    from: trks,
+                                                                    serverURL: serverURL,
+                                                                    sourceContext: "playlist",
+                                                                    queueId: "playlist:\(playlist.id)"
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -824,7 +898,13 @@ public struct SearchView: View {
                                             let trks = detail.tracks.map { $0.toTrack() }
                                             if let first = trks.first {
                                                 await MainActor.run {
-                                                    player.play(track: first, from: trks, serverURL: serverURL)
+                                                    player.play(
+                                                        track: first,
+                                                        from: trks,
+                                                        serverURL: serverURL,
+                                                        sourceContext: "album",
+                                                        queueId: "album:\(album.id)"
+                                                    )
                                                 }
                                             }
                                         }
@@ -853,7 +933,13 @@ public struct SearchView: View {
                                             let trks = detail.tracks.map { $0.toTrack() }
                                             if let first = trks.first {
                                                 await MainActor.run {
-                                                    player.play(track: first, from: trks, serverURL: serverURL)
+                                                    player.play(
+                                                        track: first,
+                                                        from: trks,
+                                                        serverURL: serverURL,
+                                                        sourceContext: "playlist",
+                                                        queueId: "playlist:\(playlist.id)"
+                                                    )
                                                 }
                                             }
                                         }
@@ -936,8 +1022,15 @@ public struct SearchView: View {
                     .padding(.horizontal, 20)
 
                 Button(action: {
-                    player.play(track: topTrack, from: tracks, serverURL: serverURL)
+                    player.play(
+                        track: topTrack,
+                        from: tracks,
+                        serverURL: serverURL,
+                        sourceContext: "search",
+                        queueId: "search-results"
+                    )
                     player.seedRecommendationsAfterCurrentTrack(topTrack, serverURL: serverURL)
+                    logSearchClick(track: topTrack, resultCount: tracks.count)
                 }) {
                     HStack(spacing: 16) {
                         let resolved = resolveCoverURL(topTrack.coverUrl, serverURL: serverURL)
@@ -1001,11 +1094,33 @@ public struct SearchView: View {
     }
 
     // MARK: - Track Row Item
+    private func logSearchClick(track: Track, resultCount: Int?) {
+        let cleanQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanQuery.isEmpty, SessionManager.shared.allowsOnlineRequests else { return }
+        let token = SessionManager.shared.currentToken
+        Task {
+            await MusicService.shared.postSearchClickEvent(
+                query: cleanQuery,
+                resultCount: resultCount,
+                track: track,
+                serverURL: serverURL,
+                token: token
+            )
+        }
+    }
+
     private func searchTrackRow(track: Track, fullQueue: [Track]) -> some View {
         let isCurrent = player.currentTrack?.id == track.id
         return Button(action: {
-            player.play(track: track, from: fullQueue, serverURL: serverURL)
+            player.play(
+                track: track,
+                from: fullQueue,
+                serverURL: serverURL,
+                sourceContext: "search",
+                queueId: "search-results"
+            )
             player.seedRecommendationsAfterCurrentTrack(track, serverURL: serverURL)
+            logSearchClick(track: track, resultCount: fullQueue.count)
         }) {
             HStack(spacing: 12) {
                 let resolved = resolveCoverURL(track.coverUrl, serverURL: serverURL)
@@ -1283,11 +1398,15 @@ public struct SearchView: View {
         }
 
         let allSongs = allUniqueLibraryTracks()
-        let matchedSongs = allSongs.filter {
-            $0.title.lowercased().contains(q)
-                || $0.artist.lowercased().contains(q)
-                || ($0.album?.lowercased().contains(q) ?? false)
-        }
+        let matchedSongs = allSongs
+            .filter {
+                $0.title.lowercased().contains(q)
+                    || $0.artist.lowercased().contains(q)
+                    || ($0.album?.lowercased().contains(q) ?? false)
+            }
+            .sorted { a, b in
+                librarySongScore(a, queryLower: q) > librarySongScore(b, queryLower: q)
+            }
         let matchedArtists = allUniqueLibraryArtists(from: allSongs).filter { $0.name.lowercased().contains(q) }
         let matchedAlbums = allUniqueLibraryAlbums(from: allSongs).filter {
             $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q)
@@ -1719,15 +1838,45 @@ public struct SearchView: View {
         }
     }
 
+    private func librarySongScore(_ track: Track, queryLower: String) -> Int {
+        var score = 0
+        let tLower = track.title.lowercased()
+        let aLower = track.artist.lowercased()
+        if tLower == queryLower {
+            score += 120
+        } else if tLower.hasPrefix(queryLower) {
+            score += 65
+        } else if aLower.hasPrefix(queryLower) {
+            score += 40
+        }
+        if FavoritesManager.shared.isFavorite(trackId: track.id) {
+            score += 30
+        }
+        if let trkBoost = libraryTrackBoost[track.id] {
+            score += min(trkBoost, 40)
+        }
+        if let artBoost = libraryArtistBoost[aLower] {
+            score += min(artBoost, 25)
+        }
+        if let skipPenalty = librarySkippedPenalty[track.id] {
+            score -= min(skipPenalty * 10, 45)
+        }
+        return score
+    }
+
     // MARK: - Initialization & Sync
     private func initializeData() async {
         loadRecentSearchesLocally()
 
+        guard SessionManager.shared.allowsOnlineRequests else { return }
+
         let token = SessionManager.shared.currentToken
         async let historyTask = MusicService.shared.fetchSearchHistory(serverURL: serverURL, token: token)
         async let categoriesTask = MusicService.shared.fetchCategories(serverURL: serverURL)
+        async let suggestionsTask = MusicService.shared.fetchSearchSuggestions(serverURL: serverURL, token: token)
+        async let statsTask = MusicService.shared.fetchStatsSummary(range: "90d", deviceId: nil, includeSkips: false, serverURL: serverURL, token: token)
 
-        let (serverHistory, serverCategories) = await (historyTask, categoriesTask)
+        let (serverHistory, serverCategories, suggestions, statsSummary) = await (historyTask, categoriesTask, suggestionsTask, statsTask)
 
         await MainActor.run {
             if !serverHistory.isEmpty {
@@ -1736,6 +1885,27 @@ public struct SearchView: View {
             }
             if !serverCategories.isEmpty {
                 self.categories = serverCategories
+            }
+            if let genres = suggestions?.topGenres {
+                self.topGenres = genres
+            }
+            if let summary = statsSummary {
+                var aMap: [String: Int] = [:]
+                for art in summary.topArtists {
+                    aMap[art.artistName.lowercased()] = art.qualifiedPlays * 3
+                }
+                self.libraryArtistBoost = aMap
+
+                var tMap: [String: Int] = [:]
+                var sMap: [String: Int] = [:]
+                for tr in summary.topTracks {
+                    tMap[tr.trackId] = tr.qualifiedPlays * 5
+                    if tr.skipCount > tr.qualifiedPlays {
+                        sMap[tr.trackId] = tr.skipCount - tr.qualifiedPlays
+                    }
+                }
+                self.libraryTrackBoost = tMap
+                self.librarySkippedPenalty = sMap
             }
         }
     }

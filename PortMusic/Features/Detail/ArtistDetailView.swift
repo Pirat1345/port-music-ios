@@ -697,7 +697,8 @@ public struct ArtistDetailView: View {
                         rank: index + 1,
                         contextQueue: fullQueue,
                         serverURL: serverURL,
-                        albumSubtitle: item.album ?? displayName
+                        albumSubtitle: item.album ?? displayName,
+                        queueId: "artist:\(displayName)"
                     )
                 }
             }
@@ -1316,7 +1317,13 @@ public struct ArtistDetailView: View {
             mapped.shuffle()
         }
         if let first = mapped.first {
-            player.play(track: first, from: mapped, serverURL: serverURL)
+            player.play(
+                track: first,
+                from: mapped,
+                serverURL: serverURL,
+                sourceContext: "artist_page",
+                queueId: "artist:\(displayName)"
+            )
         }
     }
 
@@ -1421,6 +1428,7 @@ private struct ArtistTopTrackRow: View {
     public let contextQueue: [Track]
     public let serverURL: String
     public let albumSubtitle: String
+    public var queueId: String = ""
 
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
@@ -1626,7 +1634,14 @@ private struct ArtistTopTrackRow: View {
             if isPlayingThis {
                 player.togglePlayPause()
             } else {
-                player.play(track: track, from: contextQueue, serverURL: serverURL)
+                let effectiveQueueId = queueId.isEmpty ? "artist:\(track.artist)" : queueId
+                player.play(
+                    track: track,
+                    from: contextQueue,
+                    serverURL: serverURL,
+                    sourceContext: "artist_page",
+                    queueId: effectiveQueueId
+                )
             }
         }
         .sheet(isPresented: $showShareSheet) {
@@ -1698,7 +1713,13 @@ private struct ArtistAllTracksSheet: View {
                             Button(action: {
                                 let list = mappedTracks
                                 if let first = list.first {
-                                    player.play(track: first, from: list, serverURL: serverURL)
+                                    player.play(
+                                        track: first,
+                                        from: list,
+                                        serverURL: serverURL,
+                                        sourceContext: "artist_page",
+                                        queueId: "artist:\(artistName)"
+                                    )
                                 }
                             }) {
                                 HStack(spacing: 6) {
@@ -1718,7 +1739,13 @@ private struct ArtistAllTracksSheet: View {
                                 var list = mappedTracks
                                 if list.count > 1 { list.shuffle() }
                                 if let first = list.first {
-                                    player.play(track: first, from: list, serverURL: serverURL)
+                                    player.play(
+                                        track: first,
+                                        from: list,
+                                        serverURL: serverURL,
+                                        sourceContext: "artist_page",
+                                        queueId: "artist:\(artistName)"
+                                    )
                                 }
                             }) {
                                 HStack(spacing: 6) {
@@ -1754,7 +1781,9 @@ private struct ArtistAllTracksSheet: View {
                                     serverURL: serverURL,
                                     isLiked: FavoritesManager.shared.isFavorite(trackId: track.id),
                                     showCover: true,
-                                    showTrackNumber: true
+                                    showTrackNumber: true,
+                                    sourceContext: "artist_page",
+                                    queueId: "artist:\(artistName)"
                                 )
                             }
                         }

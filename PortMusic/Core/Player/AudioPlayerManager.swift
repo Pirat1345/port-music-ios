@@ -50,9 +50,30 @@ public final class AudioPlayerManager: ObservableObject {
     private var isExtendingAutoplay: Bool = false
     private var prefetchedStreamIds: Set<String> = []
     private var skipTimerWorkItem: DispatchWorkItem? = nil
-    private var listenSegmentStartDate: Date? = nil
-    private var listenSegmentTrackId: String? = nil
-    private var listenSegmentTrackDuration: Double = 0.0
+
+    private struct ActiveListenSession {
+        let clientEventId: String
+        let track: Track
+        let sourceContext: String
+        let startedAtMs: Int64
+        var activeListenedSec: Double
+        var lastObservedPlayerSec: Double
+        var lastCheckpointSentSec: Double
+        var hasPromotedToRecent: Bool
+    }
+
+    private var activeListenSession: ActiveListenSession? = nil
+    private var activeSourceContext: String = "direct"
+    private var activeQueueId: String? = nil
+
+    // Skip-Recovery & < 30s Seed-Schutz
+    private var sessionEarlySkippedIds: Set<String> = []
+    private var lastQualifiedSeedTrack: Track? = nil
+    private var consecutiveEarlySkips: Int = 0
+    private var recentEarlySkipArtists: [String] = []
+    private var sessionBlockedArtists: Set<String> = []
+
+    private var isAdvancingViaNextSkip: Bool = false
     private let recentTracksStorageKey = "port_music_recent_tracks"
 
     private var configuredSkipTimeoutSeconds: Int {
@@ -84,6 +105,16 @@ public final class AudioPlayerManager: ObservableObject {
         setupRemoteCommandCenter()
         loadPersistedRecentTracks()
         loadPersistedPlayerState()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                // Buffer locally on backgrounding when Data Saver is active; flush on track change or Wi-Fi reconnect.
+                self?.checkpointActiveListenSession(syncIfOnline: !SessionManager.shared.isDataSaverActive)
+            }
+        }
     }
 
     // MARK: - Last Played State Persistence & Restoration
@@ -121,39 +152,128 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func commitActiveListenSegment(syncIfOnline: Bool = false) {
-        guard let start = listenSegmentStartDate,
-              let tid = listenSegmentTrackId,
-              !tid.isEmpty else {
-            listenSegmentStartDate = nil
-            listenSegmentTrackId = nil
-            return
-        }
-        let elapsed = Date().timeIntervalSince(start)
-        let maxDur = listenSegmentTrackDuration
-        listenSegmentStartDate = nil
-        listenSegmentTrackId = nil
+    private static func inferSourceContext(queueId: String?, track: Track) -> String {
+        if track.isLive || track.id.hasPrefix("radio_") { return "radio" }
+        guard let qId = queueId, !qId.isEmpty else { return "direct" }
+        if qId == "top-picks" || qId == "home-top-picks" { return "home_top_picks" }
+        if qId.hasPrefix("home-") { return qId.replacingOccurrences(of: "-", with: "_") }
+        if qId.hasPrefix("search") { return "search" }
+        if qId.hasPrefix("artist") { return "artist_page" }
+        if qId.hasPrefix("album") { return "album" }
+        if qId.hasPrefix("playlist") { return "playlist" }
+        if qId.hasPrefix("library") { return "library" }
+        return "queue"
+    }
 
-        if elapsed > 2.0 {
-            MusicService.shared.recordLocalListenDuration(
-                trackId: tid,
-                elapsedSeconds: elapsed,
-                maxDurationSeconds: maxDur
-            )
-            if syncIfOnline,
-               SessionManager.shared.allowsOnlineRequests,
-               let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL,
-               !effUrl.isEmpty,
-               let tok = SessionManager.shared.currentToken {
-                Task {
-                    await MusicService.shared.syncListeningStatsWithServer(serverURL: effUrl, token: tok)
-                }
+    private func trackMatchesBlockedArtists(_ track: Track) -> Bool {
+        guard !sessionBlockedArtists.isEmpty else { return false }
+        return track.resolvedArtists.contains {
+            sessionBlockedArtists.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+    }
+
+    private func promoteTrackToRecentHistory(_ track: Track) {
+        guard !track.isLive else { return }
+        if let existingIdx = self.recentTracks.firstIndex(where: { $0.id == track.id }) {
+            self.recentTracks.remove(at: existingIdx)
+        }
+        self.recentTracks.insert(track, at: 0)
+        if self.recentTracks.count > 50 {
+            self.recentTracks.removeLast()
+        }
+        persistRecentTracks()
+    }
+
+    private func buildEventPayload(from sess: ActiveListenSession, isComplete: Bool) -> ListeningEventPayload {
+        let track = sess.track
+        let effectiveDur = self.duration > 1.0 ? self.duration : parseDurationSeconds(from: track)
+        let threshold = effectiveDur > 5.0 ? min(effectiveDur * 0.8, 240.0) : 240.0
+        let outcome: String
+        if track.isLive {
+            outcome = "live"
+        } else if isComplete || (effectiveDur > 5.0 && sess.activeListenedSec >= threshold) {
+            outcome = "complete"
+        } else if sess.activeListenedSec >= 30.0 {
+            outcome = "partial"
+        } else if sess.activeListenedSec >= 10.0 {
+            outcome = "skip_mid"
+        } else {
+            outcome = "skip_early"
+        }
+        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        return ListeningEventPayload(
+            clientEventId: sess.clientEventId,
+            deviceId: MusicService.shared.currentDeviceId,
+            deviceName: UIDevice.current.name,
+            mediaType: track.isLive ? "radio" : (track.mediaType ?? "track"),
+            isLive: track.isLive,
+            trackId: track.id,
+            title: track.title,
+            artist: track.artist,
+            artists: track.resolvedArtists,
+            album: track.album,
+            cover: track.coverUrl,
+            genre: track.genre,
+            releaseYear: track.releaseYear,
+            source: sess.sourceContext,
+            startedAt: sess.startedAtMs,
+            endedAt: Int64(Date().timeIntervalSince1970 * 1000),
+            tzOffsetMin: TimeZone.current.secondsFromGMT() / 60,
+            trackDurationSec: effectiveDur > 0 ? effectiveDur : nil,
+            listenedSec: (sess.activeListenedSec * 10.0).rounded() / 10.0,
+            outcome: outcome,
+            clientVersion: "ios-\(appVer)"
+        )
+    }
+
+    private func enqueueSessionEvent(_ sess: ActiveListenSession, isComplete: Bool, syncIfOnline: Bool) {
+        guard sess.activeListenedSec >= 2.0 else { return }
+        let payload = buildEventPayload(from: sess, isComplete: isComplete)
+        let uid = SessionManager.shared.currentUser?.id
+        MusicService.shared.enqueueListeningEvent(payload, userId: uid)
+
+        if syncIfOnline,
+           SessionManager.shared.allowsOnlineRequests,
+           let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL,
+           !effUrl.isEmpty,
+           let tok = SessionManager.shared.currentToken {
+            Task {
+                await MusicService.shared.flushPendingListeningEvents(serverURL: effUrl, token: tok, userId: uid)
             }
         }
     }
 
+    private func checkpointActiveListenSession(syncIfOnline: Bool) {
+        guard var sess = activeListenSession else { return }
+        guard sess.activeListenedSec >= 30.0,
+              sess.activeListenedSec > sess.lastCheckpointSentSec + 1.0 else { return }
+        sess.lastCheckpointSentSec = sess.activeListenedSec
+        activeListenSession = sess
+        enqueueSessionEvent(sess, isComplete: false, syncIfOnline: syncIfOnline)
+    }
+
+    private func finalizeActiveListenSession(isComplete: Bool, syncIfOnline: Bool) {
+        guard let sess = activeListenSession else { return }
+        activeListenSession = nil
+
+        if !sess.track.isLive && (sess.activeListenedSec >= 30.0 || isComplete) {
+            if !sess.hasPromotedToRecent {
+                promoteTrackToRecentHistory(sess.track)
+            }
+            lastQualifiedSeedTrack = sess.track
+            sessionEarlySkippedIds.remove(sess.track.id)
+        }
+        if sess.activeListenedSec >= 2.0 {
+            enqueueSessionEvent(sess, isComplete: isComplete, syncIfOnline: syncIfOnline)
+        }
+    }
+
+    private func commitActiveListenSegment(syncIfOnline: Bool = false) {
+        finalizeActiveListenSession(isComplete: false, syncIfOnline: syncIfOnline)
+    }
+
     public func clearResumeAndPlayerForLogout() {
-        commitActiveListenSegment(syncIfOnline: false)
+        finalizeActiveListenSession(isComplete: false, syncIfOnline: false)
         avPlayer?.pause()
         if let token = timeObserverToken, let p = avPlayer {
             p.removeTimeObserver(token)
@@ -176,6 +296,13 @@ public final class AudioPlayerManager: ObservableObject {
         queueIndex = 0
         recentTracks.removeAll()
         pastTracks.removeAll()
+        activeQueueId = nil
+        activeSourceContext = "direct"
+        sessionEarlySkippedIds.removeAll()
+        lastQualifiedSeedTrack = nil
+        consecutiveEarlySkips = 0
+        recentEarlySkipArtists.removeAll()
+        sessionBlockedArtists.removeAll()
         nowPlayingArtwork = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
 
@@ -412,14 +539,23 @@ public final class AudioPlayerManager: ObservableObject {
         updateNowPlayingInfo()
     }
 
-    public func play(track: Track, from contextQueue: [Track] = [], serverURL: String? = nil, startAt: Double? = nil) {
+    public func play(
+        track: Track,
+        from contextQueue: [Track] = [],
+        serverURL: String? = nil,
+        startAt: Double? = nil,
+        sourceContext: String? = nil,
+        queueId: String? = nil
+    ) {
         startPlayback(
             track: track,
             from: contextQueue,
             serverURL: serverURL,
             startAt: startAt,
             qualityOverride: nil,
-            isQualityRetry: false
+            isQualityRetry: false,
+            sourceContext: sourceContext,
+            queueId: queueId
         )
     }
 
@@ -429,7 +565,9 @@ public final class AudioPlayerManager: ObservableObject {
         serverURL: String?,
         startAt: Double?,
         qualityOverride: String?,
-        isQualityRetry: Bool
+        isQualityRetry: Bool,
+        sourceContext: String? = nil,
+        queueId: String? = nil
     ) {
         if let sUrl = serverURL, !sUrl.isEmpty {
             self.currentServerURL = sUrl
@@ -470,7 +608,15 @@ public final class AudioPlayerManager: ObservableObject {
         let contextQueue = resolvedOffline.queue
 
         if !isQualityRetry {
-            commitActiveListenSegment(syncIfOnline: false)
+            finalizeActiveListenSession(isComplete: false, syncIfOnline: true)
+            let resolvedQueueId = queueId ?? (contextQueue.isEmpty ? self.activeQueueId : nil)
+            self.activeQueueId = resolvedQueueId
+            self.activeSourceContext = sourceContext ?? Self.inferSourceContext(queueId: resolvedQueueId, track: track)
+            if !isAdvancingViaNextSkip && !isNavigatingBackward {
+                sessionEarlySkippedIds.remove(track.id)
+                consecutiveEarlySkips = 0
+                recentEarlySkipArtists.removeAll()
+            }
             // Track-Historie fuer Rueckwaerts-Springen fuehren (nur bei Vorwaerts-Wiedergabe)
             if !isNavigatingBackward, let current = self.currentTrack, current.id != track.id {
                 if !self.pastTracks.contains(where: { $0.id == current.id }) {
@@ -542,22 +688,21 @@ public final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        // Zuletzt gehoert aktualisieren
-        if let existingIdx = self.recentTracks.firstIndex(where: { $0.id == track.id }) {
-            self.recentTracks.remove(at: existingIdx)
+        // Neue aktive Session anlegen (erst ab >= 30s wird Track zu Zuletzt gehoert promoviert — keine 0s-Leichen)
+        if !isQualityRetry {
+            self.activeListenSession = ActiveListenSession(
+                clientEventId: UUID().uuidString,
+                track: track,
+                sourceContext: self.activeSourceContext,
+                startedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+                activeListenedSec: 0.0,
+                lastObservedPlayerSec: initialSeek ?? 0.0,
+                lastCheckpointSentSec: 0.0,
+                hasPromotedToRecent: false
+            )
         }
-        self.recentTracks.insert(track, at: 0)
-        if self.recentTracks.count > 50 {
-            self.recentTracks.removeLast()
-        }
-        persistRecentTracks()
 
-        // Hoer-Historie immer lokal vormerken (auch im Offline-Modus), damit Reconnect-Sync alles nachholt
-        if !isQualityRetry && !track.isLive {
-            MusicService.shared.recordLocalPlayStart(track: track)
-        }
-
-        // Background Playback Reporting to server (nur wenn online)
+        // Background Playback Reporting to server (nur wenn online, nur /api/playback ohne Stats-Blob-Sync)
         if SessionManager.shared.allowsOnlineRequests {
             Task {
                 await MusicService.shared.reportPlayback(track: track, serverURL: effectiveServerURL, token: token)
@@ -609,10 +754,9 @@ public final class AudioPlayerManager: ObservableObject {
 
         avPlayer?.play()
         self.isPlaying = true
-        if !track.isLive {
-            self.listenSegmentStartDate = Date()
-            self.listenSegmentTrackId = track.id
-            self.listenSegmentTrackDuration = self.duration
+        if var sess = self.activeListenSession, sess.track.id == track.id {
+            sess.lastObservedPlayerSec = self.currentTime
+            self.activeListenSession = sess
         }
 
         prefetchUpcomingQueueTracks(serverURL: effectiveServerURL)
@@ -656,11 +800,32 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        let seedId = seedTrack.id
-        let seedArtist = seedTrack.artist
-        let seedTitle = seedTrack.title
+        // Geordnete Sammlungen (Album, Artist, Playlist) mit > 1 Titel duerfen nicht durch 15 Fremd-Empfehlungen vor Titel 2 zerstoert werden.
+        if let qId = activeQueueId,
+           (qId.hasPrefix("album:") || qId.hasPrefix("artist:") || qId.hasPrefix("playlist:")),
+           self.queue.count > 1 {
+            return
+        }
+
+        // Seed-Schutz: niemals von einem < 30s geskippten Track seeden
+        let effectiveSeed: Track
+        if sessionEarlySkippedIds.contains(seedTrack.id) || trackMatchesBlockedArtists(seedTrack) {
+            guard let qualified = lastQualifiedSeedTrack,
+                  !sessionEarlySkippedIds.contains(qualified.id),
+                  !trackMatchesBlockedArtists(qualified) else {
+                return
+            }
+            effectiveSeed = qualified
+        } else {
+            effectiveSeed = seedTrack
+        }
+
+        let targetCurrentId = self.currentTrack?.id
+        let seedId = effectiveSeed.id
+        let seedArtist = effectiveSeed.artist
+        let seedTitle = effectiveSeed.title
         let token = SessionManager.shared.currentToken
-        let excludeIds = Array(self.queue.prefix(20).map(\.id))
+        let excludeIds = Array(Set(self.queue.prefix(20).map(\.id) + Array(sessionEarlySkippedIds)))
 
         Task { @MainActor in
             let recs = await MusicService.shared.fetchRecommendations(
@@ -673,7 +838,7 @@ public final class AudioPlayerManager: ObservableObject {
                 serverURL: effectiveURL,
                 token: token
             )
-            guard self.currentTrack?.id == seedId,
+            guard self.currentTrack?.id == targetCurrentId,
                   !SessionManager.shared.isOfflineMode,
                   !recs.isEmpty else {
                 return
@@ -681,7 +846,10 @@ public final class AudioPlayerManager: ObservableObject {
 
             let existingIds = Set(self.queue.map { $0.id.lowercased() })
             let fresh = recs.filter {
-                $0.id != seedId && !existingIds.contains($0.id.lowercased())
+                $0.id != seedId
+                && !existingIds.contains($0.id.lowercased())
+                && !self.sessionEarlySkippedIds.contains($0.id)
+                && !self.trackMatchesBlockedArtists($0)
             }
             guard !fresh.isEmpty else { return }
 
@@ -761,10 +929,9 @@ public final class AudioPlayerManager: ObservableObject {
         }
         player.play()
         self.isPlaying = true
-        if let track = currentTrack, !track.isLive {
-            self.listenSegmentStartDate = Date()
-            self.listenSegmentTrackId = track.id
-            self.listenSegmentTrackDuration = self.duration
+        if var sess = self.activeListenSession, sess.track.id == currentTrack?.id {
+            sess.lastObservedPlayerSec = self.currentTime
+            self.activeListenSession = sess
         }
         updateNowPlayingInfo()
     }
@@ -857,6 +1024,47 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
+        // Skip-Erkennung & Recovery vor dem Weiterschalten auswerten
+        var triggeredSkipRecovery = false
+        if !handledEndForCurrentItem && !isAdvancingAfterFailure, let cur = currentTrack, !cur.isLive {
+            let activeSec = activeListenSession?.activeListenedSec ?? 0.0
+            if activeSec >= 30.0 {
+                lastQualifiedSeedTrack = cur
+                sessionEarlySkippedIds.remove(cur.id)
+                consecutiveEarlySkips = 0
+                recentEarlySkipArtists.removeAll()
+            } else {
+                sessionEarlySkippedIds.insert(cur.id)
+                if activeSec < 10.0 {
+                    consecutiveEarlySkips += 1
+                    recentEarlySkipArtists.append(contentsOf: cur.resolvedArtists.map {
+                        $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    })
+                    if consecutiveEarlySkips >= 2 {
+                        for a in recentEarlySkipArtists where !a.isEmpty {
+                            sessionBlockedArtists.insert(a)
+                        }
+                        consecutiveEarlySkips = 0
+                        recentEarlySkipArtists.removeAll()
+                        triggeredSkipRecovery = true
+                    }
+                } else {
+                    consecutiveEarlySkips = 0
+                    recentEarlySkipArtists.removeAll()
+                }
+            }
+        }
+
+        if triggeredSkipRecovery && queueIndex + 1 < queue.count {
+            let tail = Array(queue[(queueIndex + 1)...]).filter {
+                !sessionEarlySkippedIds.contains($0.id) && !trackMatchesBlockedArtists($0)
+            }
+            queue.replaceSubrange((queueIndex + 1)..<queue.count, with: tail)
+        }
+
+        isAdvancingViaNextSkip = true
+        defer { isAdvancingViaNextSkip = false }
+
         var nextIndex = queueIndex + 1
         if isShuffle && queue.count > 1 {
             var randomIdx = Int.random(in: 0..<queue.count)
@@ -869,16 +1077,22 @@ public final class AudioPlayerManager: ObservableObject {
         if nextIndex < queue.count {
             self.queueIndex = nextIndex
             let nextTrack = queue[nextIndex]
-            play(track: nextTrack, from: queue, serverURL: activeURL)
+            play(track: nextTrack, from: queue, serverURL: activeURL, sourceContext: activeSourceContext, queueId: activeQueueId)
+            if triggeredSkipRecovery, isExternalNextSongRecommendationsEnabled, SessionManager.shared.allowsOnlineRequests {
+                if let cleanSeed = lastQualifiedSeedTrack ?? (!trackMatchesBlockedArtists(nextTrack) && !sessionEarlySkippedIds.contains(nextTrack.id) ? nextTrack : nil) {
+                    seedRecommendationsAfterCurrentTrack(cleanSeed, serverURL: activeURL)
+                }
+            }
         } else if isRepeat {
             let firstTrack = queue[0]
             self.queueIndex = 0
-            play(track: firstTrack, from: queue, serverURL: activeURL)
+            play(track: firstTrack, from: queue, serverURL: activeURL, sourceContext: activeSourceContext, queueId: activeQueueId)
         } else {
             let autoplayEnabled = UserDefaults.standard.object(forKey: "playback_autoplay_enabled") as? Bool ?? true
             if autoplayEnabled {
                 extendAutoplayQueueAndPlayNext(serverURL: activeURL)
             } else {
+                finalizeActiveListenSession(isComplete: false, syncIfOnline: true)
                 self.isPlaying = false
                 self.isBuffering = false
             }
@@ -889,7 +1103,15 @@ public final class AudioPlayerManager: ObservableObject {
         guard !isExtendingAutoplay else { return }
         isExtendingAutoplay = true
         let seedTrackId = self.currentTrack?.id
-        let seedTrack = self.currentTrack
+        let rawSeedTrack = self.currentTrack
+        let cleanSeedTrack: Track?
+        if let cur = rawSeedTrack, !sessionEarlySkippedIds.contains(cur.id), !trackMatchesBlockedArtists(cur) {
+            cleanSeedTrack = cur
+        } else if let qualified = lastQualifiedSeedTrack, !sessionEarlySkippedIds.contains(qualified.id), !trackMatchesBlockedArtists(qualified) {
+            cleanSeedTrack = qualified
+        } else {
+            cleanSeedTrack = nil
+        }
         let snapshotQueue = self.queue
 
         Task { @MainActor in
@@ -909,7 +1131,7 @@ public final class AudioPlayerManager: ObservableObject {
                     let insertStart = self.queue.count
                     self.queue.append(contentsOf: newOffline)
                     self.queueIndex = insertStart
-                    self.play(track: firstNew, from: self.queue, serverURL: serverURL)
+                    self.play(track: firstNew, from: self.queue, serverURL: serverURL, sourceContext: "autoplay", queueId: self.activeQueueId)
                 } else {
                     self.isPlaying = false
                     self.isBuffering = false
@@ -919,12 +1141,12 @@ public final class AudioPlayerManager: ObservableObject {
 
             let token = SessionManager.shared.currentToken
             let existingIds = Set(snapshotQueue.map { $0.id })
-            let extraArtists = snapshotQueue.suffix(5).map(\.artist)
-            let extraTitles = snapshotQueue.suffix(5).map(\.title)
-            let excludeList = Array(snapshotQueue.suffix(15).map(\.id))
+            let extraArtists = snapshotQueue.filter { !self.sessionEarlySkippedIds.contains($0.id) && !self.trackMatchesBlockedArtists($0) }.suffix(5).map(\.artist)
+            let extraTitles = snapshotQueue.filter { !self.sessionEarlySkippedIds.contains($0.id) && !self.trackMatchesBlockedArtists($0) }.suffix(5).map(\.title)
+            let excludeList = Array(Set(snapshotQueue.suffix(15).map(\.id) + Array(self.sessionEarlySkippedIds)))
 
             // 1. Höchste Priorität: Ähnliche Titel / Discovery Recommendations zur beendeten Playlist/Track
-            if self.isExternalNextSongRecommendationsEnabled, let cur = seedTrack {
+            if self.isExternalNextSongRecommendationsEnabled, let cur = cleanSeedTrack {
                 let recs = await MusicService.shared.fetchRecommendations(
                     trackId: cur.id,
                     artist: cur.artist,
@@ -936,29 +1158,39 @@ public final class AudioPlayerManager: ObservableObject {
                     token: token
                 )
                 guard self.currentTrack?.id == seedTrackId else { return }
-                let newRecs = recs.filter { !existingIds.contains($0.id) && $0.id != seedTrackId }
+                let newRecs = recs.filter {
+                    !existingIds.contains($0.id)
+                    && $0.id != seedTrackId
+                    && !self.sessionEarlySkippedIds.contains($0.id)
+                    && !self.trackMatchesBlockedArtists($0)
+                }
                 if !newRecs.isEmpty {
                     let insertStart = self.queue.count
                     self.queue.append(contentsOf: newRecs)
                     self.queueIndex = insertStart
                     let nextTrack = self.queue[insertStart]
-                    self.play(track: nextTrack, from: self.queue, serverURL: serverURL)
+                    self.play(track: nextTrack, from: self.queue, serverURL: serverURL, sourceContext: "autoplay", queueId: self.activeQueueId)
                     return
                 }
             }
 
             // 2. Mittlere Priorität: Weitere Top-Tracks des Künstlers abrufen
-            if let cur = seedTrack, !cur.artist.isEmpty && cur.artist != "Unbekannt" {
+            if let cur = cleanSeedTrack, !cur.artist.isEmpty && cur.artist != "Unbekannt" {
                 if let artistData = await MusicService.shared.fetchArtist(name: cur.artist, serverURL: serverURL, token: token) {
                     guard self.currentTrack?.id == seedTrackId else { return }
                     let artistPool = artistData.topTracks.map { $0.toTrack() }
-                    let newArtistTracks = artistPool.filter { !existingIds.contains($0.id) && $0.id != seedTrackId }
+                    let newArtistTracks = artistPool.filter {
+                        !existingIds.contains($0.id)
+                        && $0.id != seedTrackId
+                        && !self.sessionEarlySkippedIds.contains($0.id)
+                        && !self.trackMatchesBlockedArtists($0)
+                    }
                     if !newArtistTracks.isEmpty {
                         let insertStart = self.queue.count
                         self.queue.append(contentsOf: newArtistTracks)
                         self.queueIndex = insertStart
                         let nextTrack = self.queue[insertStart]
-                        self.play(track: nextTrack, from: self.queue, serverURL: serverURL)
+                        self.play(track: nextTrack, from: self.queue, serverURL: serverURL, sourceContext: "autoplay", queueId: self.activeQueueId)
                         return
                     }
                 }
@@ -981,13 +1213,18 @@ public final class AudioPlayerManager: ObservableObject {
                     freshTracks.append(contentsOf: picks.map { $0.toTrack() })
                 }
 
-                let newUnique = freshTracks.filter { !existingIds.contains($0.id) && $0.id != seedTrackId }
+                let newUnique = freshTracks.filter {
+                    !existingIds.contains($0.id)
+                    && $0.id != seedTrackId
+                    && !self.sessionEarlySkippedIds.contains($0.id)
+                    && !self.trackMatchesBlockedArtists($0)
+                }
                 if !newUnique.isEmpty {
                     let insertStart = self.queue.count
                     self.queue.append(contentsOf: newUnique)
                     self.queueIndex = insertStart
                     let nextTrack = self.queue[insertStart]
-                    self.play(track: nextTrack, from: self.queue, serverURL: serverURL)
+                    self.play(track: nextTrack, from: self.queue, serverURL: serverURL, sourceContext: "autoplay", queueId: self.activeQueueId)
                     return
                 }
             }
@@ -1105,6 +1342,10 @@ public final class AudioPlayerManager: ObservableObject {
 
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+        if var sess = activeListenSession, sess.track.id == currentTrack?.id {
+            sess.lastObservedPlayerSec = clamped
+            activeListenSession = sess
+        }
         avPlayer?.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.updateNowPlayingInfo()
@@ -1204,7 +1445,13 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    public func playAll(tracks: [Track], shuffle: Bool = false, serverURL: String? = nil) {
+    public func playAll(
+        tracks: [Track],
+        shuffle: Bool = false,
+        serverURL: String? = nil,
+        sourceContext: String? = nil,
+        queueId: String? = nil
+    ) {
         guard !tracks.isEmpty else { return }
         let activeURL = serverURL ?? currentServerURL ?? SessionManager.shared.serverURL ?? ""
         var targetQueue = tracks
@@ -1221,7 +1468,7 @@ public final class AudioPlayerManager: ObservableObject {
                 return
             }
         }
-        play(track: first, from: targetQueue, serverURL: activeURL)
+        play(track: first, from: targetQueue, serverURL: activeURL, sourceContext: sourceContext, queueId: queueId)
     }
 
     // MARK: - Player Observers
@@ -1296,6 +1543,36 @@ public final class AudioPlayerManager: ObservableObject {
             let sec = time.seconds
             if !sec.isNaN {
                 self.currentTime = sec
+                if var sess = self.activeListenSession, sess.track.id == self.currentTrack?.id {
+                    if self.isPlaying && !self.isBuffering {
+                        let delta = sec - sess.lastObservedPlayerSec
+                        if delta > 0.0 && delta <= 1.5 {
+                            sess.activeListenedSec += delta
+                        }
+                        sess.lastObservedPlayerSec = sec
+
+                        if !sess.track.isLive && !sess.hasPromotedToRecent && sess.activeListenedSec >= 30.0 {
+                            sess.hasPromotedToRecent = true
+                            sess.lastCheckpointSentSec = sess.activeListenedSec
+                            self.activeListenSession = sess
+                            self.promoteTrackToRecentHistory(sess.track)
+                            self.lastQualifiedSeedTrack = sess.track
+                            self.sessionEarlySkippedIds.remove(sess.track.id)
+                            self.consecutiveEarlySkips = 0
+                            self.recentEarlySkipArtists.removeAll()
+                            self.enqueueSessionEvent(sess, isComplete: false, syncIfOnline: true)
+                        } else if sess.activeListenedSec >= 30.0 && (sess.activeListenedSec - sess.lastCheckpointSentSec >= 30.0) {
+                            sess.lastCheckpointSentSec = sess.activeListenedSec
+                            self.activeListenSession = sess
+                            self.enqueueSessionEvent(sess, isComplete: false, syncIfOnline: true)
+                        } else {
+                            self.activeListenSession = sess
+                        }
+                    } else {
+                        sess.lastObservedPlayerSec = sec
+                        self.activeListenSession = sess
+                    }
+                }
                 if let track = self.currentTrack, self.isPlaying {
                     PodcastProgressStore.shared.recordProgress(
                         track: track,
@@ -1434,8 +1711,7 @@ public final class AudioPlayerManager: ObservableObject {
                     self.handledEndForCurrentItem = true
                     print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei EOF erkannt (\(self.currentTime)/\(self.duration)). Dauer korrigiert, springe zum nächsten Titel.")
                     self.duration = self.currentTime
-                    self.listenSegmentTrackDuration = self.currentTime
-                    self.commitActiveListenSegment(syncIfOnline: true)
+                    self.finalizeActiveListenSession(isComplete: true, syncIfOnline: true)
                     if let track = self.currentTrack {
                         PodcastProgressStore.shared.recordProgress(
                             track: track,
@@ -1452,7 +1728,7 @@ public final class AudioPlayerManager: ObservableObject {
                 return
             }
             self.handledEndForCurrentItem = true
-            self.commitActiveListenSegment(syncIfOnline: true)
+            self.finalizeActiveListenSession(isComplete: true, syncIfOnline: true)
             if let track = self.currentTrack {
                 PodcastProgressStore.shared.recordProgress(
                     track: track,

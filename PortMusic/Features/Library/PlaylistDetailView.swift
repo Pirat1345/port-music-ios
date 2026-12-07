@@ -283,7 +283,13 @@ public struct PlaylistDetailView: View {
                     player.togglePlayPause()
                 } else {
                     PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
-                    player.playAll(tracks: tracks, shuffle: false, serverURL: serverURL)
+                    player.playAll(
+                        tracks: tracks,
+                        shuffle: false,
+                        serverURL: serverURL,
+                        sourceContext: "playlist",
+                        queueId: "playlist:\(playlistId)"
+                    )
                 }
             }) {
                 HStack(spacing: 8) {
@@ -305,7 +311,13 @@ public struct PlaylistDetailView: View {
             Button(action: {
                 guard !tracks.isEmpty else { return }
                 PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
-                player.playAll(tracks: tracks, shuffle: true, serverURL: serverURL)
+                player.playAll(
+                    tracks: tracks,
+                    shuffle: true,
+                    serverURL: serverURL,
+                    sourceContext: "playlist",
+                    queueId: "playlist:\(playlistId)"
+                )
             }) {
                 Image(systemName: "shuffle")
                     .font(.system(size: 15, weight: .semibold))
@@ -372,7 +384,14 @@ public struct PlaylistDetailView: View {
             // More Options Menu
             Menu {
                 Button(action: {
-                    player.playAll(tracks: tracks, shuffle: false, serverURL: serverURL)
+                    PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
+                    player.playAll(
+                        tracks: tracks,
+                        shuffle: false,
+                        serverURL: serverURL,
+                        sourceContext: "playlist",
+                        queueId: "playlist:\(playlistId)"
+                    )
                 }) {
                     Label("Playlist abspielen", systemImage: "play")
                 }
@@ -528,7 +547,9 @@ public struct PlaylistDetailView: View {
                             onRemoveFromPlaylist: canRemoveTracks ? {
                                 removeTrack(track)
                             } : nil,
-                            excludedPlaylistId: playlistId
+                            excludedPlaylistId: playlistId,
+                            sourceContext: "playlist",
+                            queueId: "playlist:\(playlistId)"
                         )
                     }
                 }

@@ -168,6 +168,13 @@ public struct HomeView: View {
             shelfRecentlyPlayed(tracks: deduplicated.recentTracks, allDiscovery: rawData)
         }
 
+        // 2b. Dynamische personalisierte Mixe vom Backend (Genre-Mixe, Co-Occurrence, Wiederentdecken)
+        ForEach(deduplicated.personalShelves) { shelf in
+            if !shelf.tracks.isEmpty {
+                shelfPersonalShelf(shelf: shelf, allDiscovery: rawData)
+            }
+        }
+
         // 3. Mehr von <Top-Künstler> (Artist Deep Cuts Spotlight wie im Web)
         if let spotlight = topArtistSpotlight, !deduplicated.deepCuts.isEmpty {
             shelfDeepCuts(artistName: spotlight.name, tracks: deduplicated.deepCuts, allDiscovery: rawData)
@@ -551,7 +558,12 @@ public struct HomeView: View {
                         isPlaying: isCurrentPlaying,
                         trackId: pick.id
                     ) {
-                        playTrackWithFullQueue(pick.toTrack(), discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            pick.toTrack(),
+                            discovery: allDiscovery,
+                            sourceContext: "home_top_picks",
+                            queueId: "home-top-picks"
+                        )
                     }
                 }
             }
@@ -580,7 +592,91 @@ public struct HomeView: View {
                         serverURL: serverURL,
                         isPlaying: isCurrentPlaying
                     ) {
-                        playTrackWithFullQueue(track, discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: "home_recent",
+                            queueId: "home-recent"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Shelf 2b: Backend Personalisierte Regale (Genre, Co-Occurrence, Wiederentdecken)
+    private func personalShelfIcon(for kind: String) -> String {
+        switch kind {
+        case "genre":
+            return "sparkles"
+        case "cooccurrence":
+            return "waveform.path.badge.plus"
+        case "rediscover":
+            return "arrow.counterclockwise"
+        case "recent_favorites":
+            return "heart.circle.fill"
+        default:
+            return "music.note"
+        }
+    }
+
+    private func personalShelfFallbackTitle(for shelf: DeduplicatedPersonalShelf) -> String {
+        if !shelf.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return shelf.title
+        }
+        switch shelf.kind {
+        case "genre":
+            if let g = shelf.genre, !g.isEmpty {
+                return "Dein \(g)-Mix"
+            }
+            return "Dein Genre-Mix"
+        case "cooccurrence":
+            return "Ähnlich wie deine Favoriten"
+        case "rediscover":
+            return "Wiederentdecken"
+        case "recent_favorites":
+            return "Zuletzt oft gehört"
+        default:
+            return "Für dich zusammengestellt"
+        }
+    }
+
+    private func personalShelfSourceContext(for kind: String) -> String {
+        switch kind {
+        case "genre": return "home_personal_genre"
+        case "cooccurrence": return "home_personal_cooccurrence"
+        case "rediscover": return "home_personal_rediscover"
+        case "recent_favorites": return "home_personal_favorites"
+        default: return "home_personal"
+        }
+    }
+
+    private func shelfPersonalShelf(shelf: DeduplicatedPersonalShelf, allDiscovery: DiscoveryHomeResponse) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PortShelfHeader(
+                iconName: personalShelfIcon(for: shelf.kind),
+                iconColor: .white,
+                title: personalShelfFallbackTitle(for: shelf),
+                subtitle: shelf.subtitle.isEmpty ? nil : shelf.subtitle
+            )
+            .padding(.horizontal, 20)
+
+            PortShelfContainer {
+                ForEach(shelf.tracks.prefix(16)) { track in
+                    let isCurrentPlaying = player.isPlaying && player.currentTrack?.id == track.id
+                    PortTrackCard(
+                        title: track.title,
+                        subtitle: track.artist,
+                        coverUrl: track.coverUrl,
+                        serverURL: serverURL,
+                        isPlaying: isCurrentPlaying
+                    ) {
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: personalShelfSourceContext(for: shelf.kind),
+                            queueId: "home-\(shelf.id)"
+                        )
                     }
                 }
             }
@@ -610,7 +706,12 @@ public struct HomeView: View {
                         serverURL: serverURL,
                         isPlaying: isCurrentPlaying
                     ) {
-                        playTrackWithFullQueue(track, discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: "home_deep_cuts",
+                            queueId: "home-deep-cuts"
+                        )
                     }
                 }
             }
@@ -638,7 +739,12 @@ public struct HomeView: View {
                         serverURL: serverURL,
                         isPlaying: isCurrentPlaying
                     ) {
-                        playTrackWithFullQueue(track, discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: "home_release_radar",
+                            queueId: "home-release-radar"
+                        )
                     }
                 }
             }
@@ -666,7 +772,12 @@ public struct HomeView: View {
                         serverURL: serverURL,
                         isPlaying: isCurrentPlaying
                     ) {
-                        playTrackWithFullQueue(track, discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: "home_for_you",
+                            queueId: "home-for-you"
+                        )
                     }
                 }
             }
@@ -694,7 +805,12 @@ public struct HomeView: View {
                         serverURL: serverURL,
                         isPlaying: isCurrentPlaying
                     ) {
-                        playTrackWithFullQueue(track, discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: "home_trending",
+                            queueId: "home-trending"
+                        )
                     }
                 }
             }
@@ -729,10 +845,18 @@ public struct HomeView: View {
                             onPlay: {
                                 Task {
                                     if let detail = await MusicService.shared.fetchAlbum(id: album.id, serverURL: serverURL, token: SessionManager.shared.currentToken) {
-                                        let trks = detail.tracks.map { $0.toTrack() }
+                                        let trks = detail.tracks.map {
+                                            $0.toTrack(fallbackCover: detail.cover ?? album.cover, fallbackAlbum: detail.title)
+                                        }
                                         if let first = trks.first {
                                             await MainActor.run {
-                                                player.play(track: first, from: trks, serverURL: serverURL)
+                                                player.play(
+                                                    track: first,
+                                                    from: trks,
+                                                    serverURL: serverURL,
+                                                    sourceContext: "album",
+                                                    queueId: "album:\(album.id)"
+                                                )
                                             }
                                         }
                                     }
@@ -772,14 +896,43 @@ public struct HomeView: View {
                             serverURL: serverURL,
                             onTap: nil,
                             onPlay: {
-                                let fallbackTrack = Track(
-                                    id: drop.id,
-                                    title: drop.title,
-                                    artist: drop.artist,
-                                    album: drop.title,
-                                    coverUrl: drop.cover
-                                )
-                                playTrackWithFullQueue(fallbackTrack, discovery: allDiscovery)
+                                // Song-Drops liefern Album-/Single-IDs — zuerst über fetchAlbum den echten Song auflösen
+                                Task {
+                                    let token = SessionManager.shared.currentToken
+                                    if let detail = await MusicService.shared.fetchAlbum(id: drop.id, serverURL: serverURL, token: token),
+                                       !detail.tracks.isEmpty {
+                                        let albumTracks = detail.tracks.map {
+                                            $0.toTrack(fallbackCover: detail.cover ?? drop.cover, fallbackAlbum: detail.title)
+                                        }
+                                        if let first = albumTracks.first {
+                                            await MainActor.run {
+                                                player.play(
+                                                    track: first,
+                                                    from: albumTracks,
+                                                    serverURL: serverURL,
+                                                    sourceContext: "album",
+                                                    queueId: "album:\(drop.id)"
+                                                )
+                                            }
+                                            return
+                                        }
+                                    }
+                                    let safeFallback = Track(
+                                        id: "search:\(drop.title) \(drop.artist)",
+                                        title: drop.title,
+                                        artist: drop.artist,
+                                        album: drop.title,
+                                        coverUrl: drop.cover
+                                    )
+                                    await MainActor.run {
+                                        playTrackWithFullQueue(
+                                            safeFallback,
+                                            discovery: allDiscovery,
+                                            sourceContext: "home_new_drops",
+                                            queueId: "home-new-drops"
+                                        )
+                                    }
+                                }
                             }
                         )
                     }
@@ -813,7 +966,12 @@ public struct HomeView: View {
                         rank: rankNum,
                         isPlaying: isCurrentPlaying
                     ) {
-                        playTrackWithFullQueue(track, discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: "home_top_hits",
+                            queueId: "home-top-hits"
+                        )
                     }
                 }
             }
@@ -844,7 +1002,12 @@ public struct HomeView: View {
                         rank: rankNum,
                         isPlaying: isCurrentPlaying
                     ) {
-                        playTrackWithFullQueue(track, discovery: allDiscovery)
+                        playTrackWithFullQueue(
+                            track,
+                            discovery: allDiscovery,
+                            sourceContext: "home_top_100",
+                            queueId: "home-top-100"
+                        )
                     }
                 }
             }
@@ -882,7 +1045,13 @@ public struct HomeView: View {
                                         let trks = detail.tracks.map { $0.toTrack() }
                                         if let first = trks.first {
                                             await MainActor.run {
-                                                player.play(track: first, from: trks, serverURL: serverURL)
+                                                player.play(
+                                                    track: first,
+                                                    from: trks,
+                                                    serverURL: serverURL,
+                                                    sourceContext: "playlist",
+                                                    queueId: "playlist:\(playlist.id)"
+                                                )
                                             }
                                         }
                                     }
@@ -994,7 +1163,13 @@ public struct HomeView: View {
                                             let trks = detail.tracks.map { $0.toTrack() }
                                             if let first = trks.first {
                                                 await MainActor.run {
-                                                    player.play(track: first, from: trks, serverURL: serverURL)
+                                                    player.play(
+                                                        track: first,
+                                                        from: trks,
+                                                        serverURL: serverURL,
+                                                        sourceContext: "playlist",
+                                                        queueId: "playlist:\(pl.id)"
+                                                    )
                                                 }
                                             }
                                         }
@@ -1060,9 +1235,19 @@ public struct HomeView: View {
     }
 
     // MARK: - Master Cross-Shelf Deduplication Pipeline (Ohne Leerlaufen von Drops & Top Hits)
+    private struct DeduplicatedPersonalShelf: Identifiable {
+        let id: String
+        let kind: String
+        let title: String
+        let subtitle: String
+        let genre: String?
+        let tracks: [Track]
+    }
+
     private struct DeduplicatedResult {
         let topPicks: [DiscoveryPosterPick]
         let recentTracks: [Track]
+        let personalShelves: [DeduplicatedPersonalShelf]
         let deepCuts: [Track]
         let releaseRadar: [Track]
         let forYou: [Track]
@@ -1213,6 +1398,40 @@ public struct HomeView: View {
             dedupRecent.append(t)
         }
 
+        // 2b. Personalisierte Backend-Shelves (Genre-Mixe, Co-Occurrence, Wiederentdecken)
+        var dedupPersonalShelves: [DeduplicatedPersonalShelf] = []
+        for shelf in data.personalShelves ?? [] {
+            var shelfTracks: [Track] = []
+            var shelfSeenIds = Set<String>()
+            var shelfSeenSigs = Set<String>()
+            let allowRecentOverlap = (shelf.kind == "recent_favorites")
+            for raw in shelf.tracks {
+                let t = raw.toTrack()
+                let sig = getSignature(title: t.title, artist: t.artist)
+                if shelfSeenIds.contains(t.id) || (!sig.isEmpty && shelfSeenSigs.contains(sig)) {
+                    continue
+                }
+                if !allowRecentOverlap && isDuplicate(id: t.id, title: t.title, artist: t.artist) {
+                    continue
+                }
+                shelfSeenIds.insert(t.id)
+                if !sig.isEmpty { shelfSeenSigs.insert(sig) }
+                register(id: t.id, title: t.title, artist: t.artist)
+                shelfTracks.append(t)
+                if shelfTracks.count >= 16 { break }
+            }
+            if !shelfTracks.isEmpty {
+                dedupPersonalShelves.append(DeduplicatedPersonalShelf(
+                    id: shelf.id,
+                    kind: shelf.kind,
+                    title: shelf.title,
+                    subtitle: shelf.subtitle,
+                    genre: shelf.genre,
+                    tracks: shelfTracks
+                ))
+            }
+        }
+
         // 3. Mehr von Top-Künstler (Deep Cuts Spotlight)
         var dedupDeepCuts: [Track] = []
         if let spotlight = topArtistSpotlight {
@@ -1224,7 +1443,7 @@ public struct HomeView: View {
             }
         }
 
-        // 4. Frisch erschienen (Release Radar — nutzt zuerst Künstler-Releases, danach ggf. hintere Top100/Alben ohne newMusic zu plündern)
+        // 4. Frisch erschienen (Release Radar — aufgelöste echte Single/Album-Tracks aus Künstler-Releases)
         var dedupRadar: [Track] = []
         var radarArtists = Set<String>()
         for t in radarTracks {
@@ -1234,20 +1453,6 @@ public struct HomeView: View {
                 register(id: t.id, title: t.title, artist: t.artist)
                 if !aKey.isEmpty { radarArtists.insert(aKey) }
                 dedupRadar.append(t)
-            }
-        }
-        // Falls Nutzer noch keine eigenen Künstler hat, ergänzen wir aus Top-Alben
-        if dedupRadar.count < 8 {
-            for alb in (data.topAlbums ?? []).prefix(12) {
-                guard dedupRadar.count < 14 else { break }
-                let aKey = primaryArtistKey(alb.artist)
-                if !aKey.isEmpty && radarArtists.contains(aKey) { continue }
-                let t = Track(id: alb.id, title: alb.title, artist: alb.artist, album: alb.title, coverUrl: alb.cover)
-                if !isDuplicate(id: t.id, title: t.title, artist: t.artist) {
-                    register(id: t.id, title: t.title, artist: t.artist)
-                    if !aKey.isEmpty { radarArtists.insert(aKey) }
-                    dedupRadar.append(t)
-                }
             }
         }
 
@@ -1344,6 +1549,7 @@ public struct HomeView: View {
         return DeduplicatedResult(
             topPicks: dedupTopPicks,
             recentTracks: dedupRecent,
+            personalShelves: dedupPersonalShelves,
             deepCuts: dedupDeepCuts,
             releaseRadar: dedupRadar,
             forYou: dedupForYou,
@@ -1366,13 +1572,15 @@ public struct HomeView: View {
         seenIds.insert(targetTrack.id)
         queue.append(targetTrack)
 
-        // Mische Discovery-Streams dynamisch durch, damit beim Starten auf der Startseite
-        // niemals die immer gleichen Lieblingssongs in fester Reihenfolge vorgespielt werden.
+        // Mische echte abspielbare Discovery-Tracks durch (keine Album-IDs wie newMusic!),
+        // damit Continuous Autoplay auf der Startseite sauber und abwechslungsreich bleibt.
+        let personalTracks = discovery.personalShelves?.flatMap { $0.tracks.map { $0.toTrack() } } ?? []
+        let pickTracks = discovery.topPicks?.compactMap { $0.track?.toTrack() } ?? []
         let rawPools: [Track] = (discovery.trendingEverywhere?.map { $0.toTrack() } ?? [])
             + (discovery.todaysTopHits?.map { $0.toTrack() } ?? [])
-            + (discovery.newMusic?.map { Track(id: $0.id, title: $0.title, artist: $0.artist, album: $0.title, coverUrl: $0.cover) } ?? [])
             + (discovery.top100Global?.map { $0.toTrack() } ?? [])
-            + (discovery.topPicks?.map { $0.toTrack() } ?? [])
+            + personalTracks
+            + pickTracks
             + recommendedTracks
 
         for t in rawPools.shuffled() {
@@ -1386,17 +1594,30 @@ public struct HomeView: View {
         return queue
     }
 
-    private func playTrackWithFullQueue(_ targetTrack: Track, discovery: DiscoveryHomeResponse) {
+    private func playTrackWithFullQueue(
+        _ targetTrack: Track,
+        discovery: DiscoveryHomeResponse,
+        sourceContext: String = "home_discovery",
+        queueId: String = "home-shelf"
+    ) {
         var resolvedTrack = targetTrack
         if resolvedTrack.durationSeconds <= 0 {
             if let m = (discovery.trendingEverywhere ?? []).first(where: { $0.id == targetTrack.id || ($0.title.lowercased() == targetTrack.title.lowercased() && $0.artist.lowercased() == targetTrack.artist.lowercased()) }) {
                 resolvedTrack = m.toTrack()
             } else if let m = (discovery.todaysTopHits ?? []).first(where: { $0.id == targetTrack.id || ($0.title.lowercased() == targetTrack.title.lowercased() && $0.artist.lowercased() == targetTrack.artist.lowercased()) }) {
                 resolvedTrack = m.toTrack()
+            } else if let m = (discovery.personalShelves ?? []).flatMap(\.tracks).first(where: { $0.id == targetTrack.id }) {
+                resolvedTrack = m.toTrack()
             }
         }
         let queue = makeDiscoveryQueue(targetTrack: resolvedTrack, discovery: discovery)
-        player.play(track: resolvedTrack, from: queue, serverURL: serverURL)
+        player.play(
+            track: resolvedTrack,
+            from: queue,
+            serverURL: serverURL,
+            sourceContext: sourceContext,
+            queueId: queueId
+        )
         player.seedRecommendationsAfterCurrentTrack(resolvedTrack, serverURL: serverURL)
     }
 
@@ -1550,14 +1771,15 @@ public struct HomeView: View {
             .sorted { $0.count > $1.count }
             .map { $0.display }
 
-        // 1. Personalisierte Empfehlungen (/api/discovery/recommendations — wechselnder Seed statt immer favorites.first)
-        let seedTrack = player.recentTracks.prefix(12).randomElement()
-            ?? discovery.trendingEverywhere?.randomElement()?.toTrack()
+        // 1. Personalisierte Empfehlungen (/api/discovery/recommendations — wechselnder qualifizierter Seed)
+        let qualifiedHistory = !recentHistory.isEmpty ? recentHistory : player.recentTracks
+        let seedTrack = qualifiedHistory.prefix(12).randomElement()
             ?? favorites.randomElement()
+            ?? discovery.trendingEverywhere?.randomElement()?.toTrack()
         var recResults: [Track] = []
         if let seed = seedTrack {
             let extraArtists = Array(topArtists.shuffled().prefix(4))
-            let extraTitles = Array(player.recentTracks.shuffled().prefix(3).map(\.title))
+            let extraTitles = Array(qualifiedHistory.shuffled().prefix(3).map(\.title))
             recResults = await MusicService.shared.fetchRecommendations(
                 trackId: seed.id,
                 artist: seed.artist.isEmpty ? (extraArtists.first ?? "") : seed.artist,
@@ -1569,9 +1791,9 @@ public struct HomeView: View {
             )
         }
 
-        // 2. Top-Künstler Deep Cuts & Release Radar
+        // 2. Top-Künstler Deep Cuts & Release Radar (mit echten aufgelösten Song-IDs statt Album-IDs)
         var spotlightResult: (name: String, tracks: [Track])? = nil
-        var radarResults: [Track] = []
+        var radarCandidates: [(item: DiscoveryArtistAlbum, fallbackArtistPic: String?)] = []
         let currentYear = Calendar.current.component(.year, from: Date())
 
         for (idx, artistName) in topArtists.prefix(3).enumerated() {
@@ -1582,17 +1804,34 @@ public struct HomeView: View {
                 }
 
                 let recentItems = detail.singles + detail.albums
+                var addedForArtist = 0
                 for item in recentItems {
                     if let y = item.year, y >= currentYear - 1 {
-                        let t = Track(
-                            id: item.id,
-                            title: item.title,
-                            artist: detail.name,
-                            album: item.title,
-                            coverUrl: item.cover ?? detail.picture
-                        )
-                        radarResults.append(t)
+                        radarCandidates.append((item: item, fallbackArtistPic: detail.picture))
+                        addedForArtist += 1
+                        if addedForArtist >= 2 { break }
                     }
+                }
+            }
+        }
+
+        var radarResults: [Track] = []
+        await withTaskGroup(of: Track?.self) { group in
+            for cand in radarCandidates.prefix(6) {
+                group.addTask {
+                    if let albumDetail = await MusicService.shared.fetchAlbum(id: cand.item.id, serverURL: serverURL, token: token),
+                       let firstTrack = albumDetail.tracks.first {
+                        return firstTrack.toTrack(
+                            fallbackCover: albumDetail.cover ?? cand.item.cover ?? cand.fallbackArtistPic,
+                            fallbackAlbum: albumDetail.title
+                        )
+                    }
+                    return nil
+                }
+            }
+            for await resolved in group {
+                if let track = resolved {
+                    radarResults.append(track)
                 }
             }
         }
@@ -1616,6 +1855,9 @@ public struct HomeView: View {
         }
         var rawUrls: [String?] = []
         res.topPicks?.forEach { rawUrls.append($0.cover) }
+        res.personalShelves?.forEach { shelf in
+            shelf.tracks.prefix(10).forEach { rawUrls.append($0.cover) }
+        }
         res.trendingEverywhere?.forEach { rawUrls.append($0.cover) }
         res.todaysTopHits?.forEach { rawUrls.append($0.cover) }
         res.top100Global?.forEach { rawUrls.append($0.cover) }

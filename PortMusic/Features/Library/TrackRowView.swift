@@ -47,6 +47,8 @@ public struct TrackRowView: View {
     public var onAddToPlaylist: (() -> Void)? = nil
     public var onRemoveFromPlaylist: (() -> Void)? = nil
     public var excludedPlaylistId: String? = nil
+    public var sourceContext: String? = nil
+    public var queueId: String? = nil
     public var onTap: (() -> Void)? = nil
 
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -71,6 +73,8 @@ public struct TrackRowView: View {
         onAddToPlaylist: (() -> Void)? = nil,
         onRemoveFromPlaylist: (() -> Void)? = nil,
         excludedPlaylistId: String? = nil,
+        sourceContext: String? = nil,
+        queueId: String? = nil,
         onTap: (() -> Void)? = nil
     ) {
         self.track = track
@@ -87,6 +91,8 @@ public struct TrackRowView: View {
         self.onAddToPlaylist = onAddToPlaylist
         self.onRemoveFromPlaylist = onRemoveFromPlaylist
         self.excludedPlaylistId = excludedPlaylistId
+        self.sourceContext = sourceContext
+        self.queueId = queueId
         self.onTap = onTap
         self._localLiked = State(initialValue: isLiked)
     }
@@ -443,7 +449,13 @@ public struct TrackRowView: View {
             player.togglePlayPause()
         } else {
             let queue = !contextQueue.isEmpty ? contextQueue : [track]
-            player.play(track: track, from: queue, serverURL: serverURL)
+            player.play(
+                track: track,
+                from: queue,
+                serverURL: serverURL,
+                sourceContext: sourceContext,
+                queueId: queueId
+            )
         }
     }
 

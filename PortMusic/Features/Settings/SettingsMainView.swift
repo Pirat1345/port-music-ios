@@ -122,6 +122,27 @@ public struct SettingsMainView: View {
                     .listRowBackground(Color(white: 0.11))
                 }
 
+                // 1a. Hörstatistiken
+                if matches("statistik", "statistiken", "stats", "hörverlauf", "hörzeit", "genres", "künstler", "analytics") {
+                    Section {
+                        NavigationLink {
+                            StatsSummaryView(serverURL: serverURL)
+                        } label: {
+                            HStack(spacing: 12) {
+                                appleIcon("chart.bar.xaxis", color: Color(hex: "#0a84ff"))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Hörstatistiken")
+                                        .foregroundColor(.white)
+                                    Text("Top-Genres, Künstler & Verlauf")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(Color(white: 0.11))
+                }
+
                 // 1b. Netzwerk & Datenvolumen
                 let showOfflineSwitch = matches("offline", "flugzeug", "0 bytes", "netzwerk", "internet")
                 let showCellularQuality = matches("mobile daten", "mobilfunk", "lte", "5g", "datensparmodus", "datenvolumen", "qualität", "streaming", "high", "low", "wlan")
