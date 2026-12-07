@@ -1080,9 +1080,9 @@ public final class AudioPlayerManager: ObservableObject {
             }
             return
         }
-        ensureAudioSessionActive(force: true)
-        player.play()
+        ensureAudioSessionActive()
         self.isPlaying = true
+        player.play()
         if var sess = self.activeListenSession, sess.track.id == currentTrack?.id {
             sess.lastObservedPlayerSec = self.currentTime
             self.activeListenSession = sess
@@ -1098,11 +1098,11 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
         guard let player = avPlayer else { return }
+        self.isPlaying = false
+        player.pause()
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
         commitActiveListenSegment(syncIfOnline: true)
-        self.isPlaying = false
-        player.pause()
         if let track = currentTrack {
             PodcastProgressStore.shared.recordProgress(
                 track: track,

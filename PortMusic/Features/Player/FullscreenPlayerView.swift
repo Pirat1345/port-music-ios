@@ -84,6 +84,57 @@ private extension AnyTransition {
     }
 }
 
+private struct PortArtworkShadowPlate: UIViewRepresentable {
+    let cornerRadius: CGFloat
+
+    final class PlateView: UIView {
+        var cornerRadius: CGFloat = 14 {
+            didSet {
+                if oldValue != cornerRadius {
+                    lastBounds = .zero
+                    setNeedsLayout()
+                }
+            }
+        }
+        private var lastBounds: CGRect = .zero
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            backgroundColor = .clear
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.44
+            layer.shadowRadius = 24
+            layer.shadowOffset = CGSize(width: 0, height: 12)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds != lastBounds else { return }
+            lastBounds = bounds
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
+            CATransaction.commit()
+        }
+    }
+
+    func makeUIView(context: Context) -> PlateView {
+        let view = PlateView()
+        view.cornerRadius = cornerRadius
+        return view
+    }
+
+    func updateUIView(_ uiView: PlateView, context: Context) {
+        uiView.cornerRadius = cornerRadius
+    }
+}
+
 private struct PortAirPlayPickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
@@ -886,9 +937,18 @@ public struct FullscreenPlayerView: View {
         let isLarge = maxSize > 100
         let cornerRadius: CGFloat = isLarge ? 14 : 8
         let trackKey = player.currentTrack?.id ?? "none"
-        let artworkSpring: Animation = UIAccessibility.isReduceMotionEnabled
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let artworkSpring: Animation = reduceMotion
             ? .easeOut(duration: 0.16)
             : .spring(response: 0.34, dampingFraction: 0.88)
+        let playStateAnimation: Animation = reduceMotion
+            ? .easeOut(duration: 0.16)
+            : (player.isPlaying
+                ? .spring(response: 0.46, dampingFraction: 0.76)
+                : .spring(response: 0.42, dampingFraction: 0.94))
+        let playScale: CGFloat = (isLarge && !reduceMotion) ? (player.isPlaying ? 1.0 : 0.84) : 1.0
+        let shadowOpacity: Double = player.isPlaying ? 1.0 : 0.28
+        let pausedReduceMotionOpacity: Double = (isLarge && reduceMotion && !player.isPlaying) ? 0.84 : 1.0
 
         return ZStack(alignment: .center) {
             ZStack(alignment: .center) {
@@ -927,8 +987,8 @@ public struct FullscreenPlayerView: View {
                     ? .portTrackSlide(direction: player.lastTransitionDirection, distance: 30, scale: 0.94)
                     : .opacity
             )
+            .animation(artworkSpring, value: trackKey)
         }
-        .animation(artworkSpring, value: trackKey)
         .frame(width: maxSize, height: maxSize)
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -936,17 +996,15 @@ public struct FullscreenPlayerView: View {
         )
         .background {
             if isLarge {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color.black.opacity(0.01))
-                    .shadow(
-                        color: Color.black.opacity(player.isPlaying ? 0.36 : 0.16),
-                        radius: player.isPlaying ? 14 : 6,
-                        y: player.isPlaying ? 8 : 3
-                    )
+                PortArtworkShadowPlate(cornerRadius: cornerRadius)
+                    .opacity(shadowOpacity)
+                    .allowsHitTesting(false)
             }
         }
-        .scaleEffect(isLarge ? (player.isPlaying ? 1.0 : 0.88) : 1.0)
-        .animation(.spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
+        .opacity(pausedReduceMotionOpacity)
+        .scaleEffect(playScale)
+        .animation(playStateAnimation, value: player.isPlaying)
+        .frame(width: maxSize, height: maxSize)
         .offset(x: isLarge ? artworkDragOffset : 0)
         .simultaneousGesture(
             DragGesture(minimumDistance: 12)
@@ -1176,6 +1234,7 @@ public struct FullscreenPlayerView: View {
                     } else {
                         playPauseSymbol(size: playSize, isPlaying: player.isPlaying)
                             .offset(x: player.isPlaying ? 0 : 2)
+                            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: player.isPlaying)
                     }
                 }
                 .animation(.easeOut(duration: 0.16), value: player.isBuffering)
