@@ -102,6 +102,7 @@ public struct MainTabView: View {
     @State private var isMinimized: Bool = false
     @State private var showNavbarSettings: Bool = false
     @Namespace private var bottomGlassNamespace
+    @Namespace private var fullWidthBarGlassNamespace
     @Namespace private var fullWidthTabPillNamespace
 
     private var currentTabsList: [LiquidTabID] {
@@ -714,9 +715,6 @@ public struct MainTabView: View {
                     .accessibilityLabel(tab.title)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
-            .portLiquidGlassCapsule(interactive: true)
-            .portGlassEffectID("fullwidth_tab_bar_pill", in: bottomGlassNamespace)
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.45)
                     .onEnded { _ in
@@ -726,20 +724,11 @@ public struct MainTabView: View {
                         showNavbarSettings = true
                     }
             )
-            .contextMenu {
-                Button(action: {
-                    isOrderOnlyNavbarSheet = isPad
-                    showNavbarSettings = true
-                }) {
-                    Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
-                }
-                Button(action: { scrollMinimizeEnabled.toggle() }) {
-                    Label(scrollMinimizeEnabled ? "Scroll-Minimierung deaktivieren" : "Scroll-Minimierung aktivieren", systemImage: "arrow.up.and.down")
-                }
-                Button(action: { showUserProfileSheet = true }) {
-                    Label("Benutzerprofil", systemImage: "person.crop.circle")
-                }
-            }
+            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+            .portLiquidGlassCapsule(interactive: true)
+            .portGlassEffectID("fullwidth_tab_bar_pill", in: fullWidthBarGlassNamespace)
 
             if let dTab = detachedTab {
                 let isDetachedSelected = (activeLiquidTab == dTab)
@@ -763,10 +752,8 @@ public struct MainTabView: View {
                             }
                         }
                         .contentShape(Circle())
-                        .portLiquidGlassCircle(interactive: true)
                 }
                 .buttonStyle(PlainButtonStyle())
-                .portGlassEffectID("fullwidth_detached_tab_circle", in: bottomGlassNamespace)
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.45)
                         .onEnded { _ in
@@ -776,14 +763,10 @@ public struct MainTabView: View {
                             showNavbarSettings = true
                         }
                 )
-                .contextMenu {
-                    Button(action: {
-                        isOrderOnlyNavbarSheet = isPad
-                        showNavbarSettings = true
-                    }) {
-                        Label("Leisten-Einstellungen", systemImage: "slider.horizontal.3")
-                    }
-                }
+                .clipShape(Circle())
+                .contentShape(Circle())
+                .portLiquidGlassCircle(interactive: true)
+                .portGlassEffectID("fullwidth_detached_tab_circle", in: fullWidthBarGlassNamespace)
             }
         }
         .frame(maxWidth: isPhoneLandscape ? 500 : (isPad ? 620 : .infinity))
