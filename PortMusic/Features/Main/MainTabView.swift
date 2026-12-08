@@ -95,7 +95,6 @@ public struct MainTabView: View {
     // Persistent Navbar Variants & Settings (NavbarSettings.m)
     @AppStorage("navbar_icons_only") private var iconsOnly: Bool = false
     @AppStorage("navbar_scroll_minimize") private var scrollMinimizeEnabled: Bool = true
-    @AppStorage("navbar_compact_width") private var compactBarWidth: Bool = false
     @AppStorage("navbar_separate_last_tab") private var separateLastTab: Bool = false
     @AppStorage("now_playing_bar_show_artist") private var showArtistInNowPlayingBar: Bool = true
     @AppStorage("navbar_custom_tabs") private var customTabsRaw: String = "home,library,radio,search"
@@ -289,22 +288,20 @@ public struct MainTabView: View {
                         }
                     }
 
-                    // ── Native UIKit Liquid-Glass-Tab-Leiste (kompakt oder volle Breite je nach Setting) ──
+                    // ── Native UIKit Liquid-Glass-Tab-Leiste ──
                     if showCompactNativeHost {
                         compactNativeTabBarOverlay(
                             availableWidth: rootGeo.size.width,
                             safeBottom: safeBottom,
                             isPhoneLandscape: isPhoneLandscape,
                             landscapeSideInsets: landscapeSideInsets,
-                            isPad: isPad,
-                            fillWidth: !compactBarWidth
+                            isPad: isPad
                         )
                         .opacity(isKeyboardVisible ? 0.0 : 1.0)
                         .allowsHitTesting(!isKeyboardVisible && !showFullscreenPlayer)
                         .transition(.opacity)
                         .animation(.spring(response: 0.32, dampingFraction: 1.0), value: customTabsRaw)
                         .animation(.spring(response: 0.32, dampingFraction: 1.0), value: separateLastTab)
-                        .animation(.spring(response: 0.32, dampingFraction: 1.0), value: compactBarWidth)
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
                         .zIndex(45)
                     }
@@ -513,7 +510,6 @@ public struct MainTabView: View {
             NavbarSettingsSheet(
                 iconsOnly: $iconsOnly,
                 scrollMinimize: $scrollMinimizeEnabled,
-                compactWidth: $compactBarWidth,
                 separateLastTab: $separateLastTab,
                 showArtistInBar: $showArtistInNowPlayingBar,
                 customTabsRaw: $customTabsRaw
@@ -630,8 +626,7 @@ public struct MainTabView: View {
         safeBottom: CGFloat,
         isPhoneLandscape: Bool,
         landscapeSideInsets: (leading: CGFloat, trailing: CGFloat),
-        isPad: Bool,
-        fillWidth: Bool
+        isPad: Bool
     ) -> some View {
         let tabs = currentTabsList
         let hasDetached = separateLastTab && tabs.count >= 2
@@ -659,9 +654,7 @@ public struct MainTabView: View {
         let desiredPlatterWidth = CGFloat(pillTabs.count) * perTabWidth + 20
         let desiredBarWidth = desiredPlatterWidth + 36
         let maxBarWidth = max(140, maxContainerWidth - bubbleReserveWidth)
-        let resolvedBarWidth = fillWidth
-            ? maxBarWidth
-            : min(maxBarWidth, max(132, desiredBarWidth))
+        let resolvedBarWidth = min(maxBarWidth, max(132, desiredBarWidth))
         let nativeBarHostHeight = max(isPhoneLandscape ? 56 : 64, safeBottom + (isPhoneLandscape ? 46 : 52))
 
         HStack(spacing: -8) {
@@ -669,7 +662,6 @@ public struct MainTabView: View {
                 tabs: pillTabs,
                 activeTab: activeLiquidTab,
                 iconsOnly: iconsOnly,
-                fillWidth: fillWidth,
                 safeBottom: safeBottom,
                 onSelectTab: { tab in
                     if activeLiquidTab == tab {
@@ -1426,7 +1418,6 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
     let tabs: [LiquidTabID]
     let activeTab: LiquidTabID
     let iconsOnly: Bool
-    let fillWidth: Bool
     let safeBottom: CGFloat
     let onSelectTab: (LiquidTabID) -> Void
     let onLongPress: () -> Void
@@ -1438,7 +1429,6 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
-            fillWidth: fillWidth,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1452,7 +1442,6 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
-            fillWidth: fillWidth,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1465,7 +1454,6 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
     private let tabBar = UITabBar()
     private var tabs: [LiquidTabID] = []
     private var iconsOnly: Bool = false
-    private var fillWidth: Bool = false
     private var customSafeBottom: CGFloat = 0
     private var onSelectTab: ((LiquidTabID) -> Void)?
     private var onLongPress: (() -> Void)?
@@ -1505,7 +1493,6 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
         tabs: [LiquidTabID],
         activeTab: LiquidTabID,
         iconsOnly: Bool,
-        fillWidth: Bool,
         safeBottom: CGFloat,
         onSelectTab: @escaping (LiquidTabID) -> Void,
         onLongPress: @escaping () -> Void,
@@ -1514,18 +1501,6 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
         self.onSelectTab = onSelectTab
         self.onLongPress = onLongPress
         self.onTabBarMetricsMeasured = onTabBarMetricsMeasured
-
-        if self.fillWidth != fillWidth {
-            self.fillWidth = fillWidth
-            if fillWidth {
-                tabBar.itemPositioning = .fill
-            } else {
-                tabBar.itemPositioning = .automatic
-                tabBar.itemWidth = 0
-                tabBar.itemSpacing = 0
-            }
-            setNeedsLayout()
-        }
 
         if abs(self.customSafeBottom - safeBottom) > 0.5 {
             self.customSafeBottom = safeBottom
@@ -1579,28 +1554,6 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
             tabBar.frame = targetFrame
         }
         tabBar.layoutIfNeeded()
-
-        if fillWidth {
-            if let platter = findVisibleTabBarPlatter(in: tabBar, relativeTo: tabBar, depth: 0, maxDepth: 4),
-               platter.bounds.width < (tabBar.bounds.width - 56),
-               !tabs.isEmpty {
-                let targetItemWidth = floor(max(60, (tabBar.bounds.width - 44) / CGFloat(tabs.count)))
-                if tabBar.itemPositioning != .centered || abs(tabBar.itemWidth - targetItemWidth) > 1.0 {
-                    tabBar.itemPositioning = .centered
-                    tabBar.itemSpacing = 0
-                    tabBar.itemWidth = targetItemWidth
-                    tabBar.setNeedsLayout()
-                    tabBar.layoutIfNeeded()
-                }
-            }
-        } else if tabBar.itemPositioning != .automatic || tabBar.itemWidth != 0 {
-            tabBar.itemPositioning = .automatic
-            tabBar.itemWidth = 0
-            tabBar.itemSpacing = 0
-            tabBar.setNeedsLayout()
-            tabBar.layoutIfNeeded()
-        }
-
         measurePlatter()
     }
 
@@ -1668,7 +1621,6 @@ private struct SearchApartCircle: View {
 struct NavbarSettingsSheet: View {
     @Binding var iconsOnly: Bool
     @Binding var scrollMinimize: Bool
-    @Binding var compactWidth: Bool
     @Binding var separateLastTab: Bool
     @Binding var showArtistInBar: Bool
     @Binding var customTabsRaw: String
@@ -1678,7 +1630,6 @@ struct NavbarSettingsSheet: View {
     // Lokaler Zustand: Änderungen werden erst beim Schließen des Menüs ("Fertig") übernommen
     @State private var localIconsOnly: Bool = false
     @State private var localScrollMinimize: Bool = false
-    @State private var localCompactWidth: Bool = false
     @State private var localSeparateLastTab: Bool = false
     @State private var localShowArtistInBar: Bool = true
     @State private var localTabs: [LiquidTabID] = []
@@ -1714,9 +1665,6 @@ struct NavbarSettingsSheet: View {
         }
         if scrollMinimize != localScrollMinimize {
             scrollMinimize = localScrollMinimize
-        }
-        if compactWidth != localCompactWidth {
-            compactWidth = localCompactWidth
         }
         if separateLastTab != localSeparateLastTab {
             separateLastTab = localSeparateLastTab
@@ -1763,14 +1711,11 @@ struct NavbarSettingsSheet: View {
                 if !isOrderOnly {
                     Section(
                         header: Text("Handy- & Kompakt-Leiste").foregroundColor(.white.opacity(0.60)),
-                        footer: Text("Kompakte Breite passt die Kapsel eng an die aktiven Tabs an. Beim Abtrennen wandert der letzte Tab aus deiner Sortierliste (z. B. Suche) in eine eigene runde Glass-Bubble rechts.")
+                        footer: Text("Beim Abtrennen wandert der letzte Tab aus deiner Sortierliste (z. B. Suche) in eine eigene runde Glass-Bubble rechts.")
                             .font(.system(size: 12))
                             .foregroundColor(Color.white.opacity(0.50))
                     ) {
                         Toggle("Nur Icons anzeigen (ohne Text)", isOn: $localIconsOnly)
-                            .tint(Color(hex: "#30d158"))
-
-                        Toggle("Leiste an Tab-Anzahl anpassen", isOn: $localCompactWidth)
                             .tint(Color(hex: "#30d158"))
 
                         Toggle("Letzten Tab als runde Bubble abtrennen", isOn: $localSeparateLastTab)
@@ -1926,7 +1871,6 @@ struct NavbarSettingsSheet: View {
             .onAppear {
                 localIconsOnly = iconsOnly
                 localScrollMinimize = scrollMinimize
-                localCompactWidth = compactWidth
                 localSeparateLastTab = separateLastTab
                 localShowArtistInBar = showArtistInBar
                 editMode = isOrderOnly ? .active : .inactive

@@ -16,7 +16,6 @@ public struct SettingsMainView: View {
     @AppStorage("ui_keep_screen_awake") private var keepScreenAwake: Bool = false
     @AppStorage("navbar_icons_only") private var iconsOnly: Bool = false
     @AppStorage("navbar_scroll_minimize") private var scrollMinimize: Bool = true
-    @AppStorage("navbar_compact_width") private var compactBarWidth: Bool = false
     @AppStorage("navbar_separate_last_tab") private var separateLastTab: Bool = false
     @AppStorage("now_playing_bar_show_artist") private var showArtistInNowPlayingBar: Bool = true
     @AppStorage("navbar_custom_tabs") private var customTabsRaw: String = "home,library,radio,search"
@@ -364,25 +363,16 @@ public struct SettingsMainView: View {
                 }
 
                 // 4b. Handy- & Kompakt-Leiste (nur im Handy-Format bzw. kleinen iPad-Fenster sichtbar, reagiert live)
-                let showCompactOptions = !windowLayout.isDesktopSidebarMode && matches("icon", "text", "scroll", "minimieren", "leiste", "kompakt", "handy", "breite", "bubble", "trennen", "interpret")
+                let showCompactOptions = !windowLayout.isDesktopSidebarMode && matches("icon", "text", "scroll", "minimieren", "leiste", "kompakt", "handy", "bubble", "trennen", "interpret")
                 if showCompactOptions {
                     Section(
                         header: Text("Handy- & Kompakt-Leiste"),
-                        footer: Text("Gilt für das iPhone und schmale iPad-Fenster. Mit „Leiste an Tab-Anzahl anpassen“ wächst die Kapsel nur mit deinen Tabs mit; „Letzten Tab als runde Bubble abtrennen“ löst z. B. die Suche als Kreis rechts heraus.")
+                        footer: Text("Gilt für das iPhone und schmale iPad-Fenster. Mit „Letzten Tab als runde Bubble abtrennen“ löst du z. B. die Suche als Kreis rechts heraus.")
                     ) {
                         Toggle(isOn: $iconsOnly) {
                             HStack(spacing: 12) {
                                 appleIcon("square.grid.2x2", color: Color(hex: "#32ade6"))
                                 Text("Nur Icons anzeigen (ohne Text)")
-                                    .foregroundColor(.white)
-                            }
-                        }
-                        .tint(Color(hex: "#30d158"))
-
-                        Toggle(isOn: $compactBarWidth) {
-                            HStack(spacing: 12) {
-                                appleIcon("arrow.left.and.right.square", color: Color(hex: "#0a84ff"))
-                                Text("Leiste an Tab-Anzahl anpassen")
                                     .foregroundColor(.white)
                             }
                         }
@@ -458,7 +448,6 @@ public struct SettingsMainView: View {
                 NavbarSettingsSheet(
                     iconsOnly: $iconsOnly,
                     scrollMinimize: $scrollMinimize,
-                    compactWidth: $compactBarWidth,
                     separateLastTab: $separateLastTab,
                     showArtistInBar: $showArtistInNowPlayingBar,
                     customTabsRaw: $customTabsRaw
