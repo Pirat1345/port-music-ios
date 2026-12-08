@@ -102,8 +102,6 @@ public struct MainTabView: View {
     @State private var isMinimized: Bool = false
     @State private var showNavbarSettings: Bool = false
     @Namespace private var bottomGlassNamespace
-    @Namespace private var fullWidthBarGlassNamespace
-    @Namespace private var fullWidthTabPillNamespace
 
     private var currentTabsList: [LiquidTabID] {
         let rawIds = customTabsRaw.split(separator: ",").map(String.init)
@@ -236,16 +234,10 @@ public struct MainTabView: View {
                     // ── Kompakte Ansicht (iPhone & kleines iPad-Fenster / Split View) ──
                     let useCompactNativeHost = expectsBottomTabBar
                         && !isDesktopSidebarMode
-                        && compactBarWidth
-                    let useFullWidthBottomOverlay = expectsBottomTabBar
-                        && !isDesktopSidebarMode
-                        && !compactBarWidth
                     let showCompactNativeHost = useCompactNativeHost
                         && !effectiveIsMinimized
-                    let showFullWidthBottomOverlay = useFullWidthBottomOverlay
-                        && !effectiveIsMinimized
-                    let useNativeSearchRole = !useCompactNativeHost && !useFullWidthBottomOverlay && separateLastTab
-                    let hideSystemTabBar = effectiveIsMinimized || useCompactNativeHost || useFullWidthBottomOverlay
+                    let useNativeSearchRole = !useCompactNativeHost && separateLastTab
+                    let hideSystemTabBar = effectiveIsMinimized || useCompactNativeHost
 
                     let routeSignature = "\(activeLiquidTab.rawValue)_\(homePath.count)_\(libraryPath.count)_\(radioPath.count)_\(podcastsPath.count)_\(searchPath.count)"
 
@@ -253,7 +245,7 @@ public struct MainTabView: View {
                         useNativeSearchRole: useNativeSearchRole,
                         hideNativeTabBar: hideSystemTabBar
                     )
-                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)_\(useCompactNativeHost)_\(useFullWidthBottomOverlay)")
+                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)_\(useCompactNativeHost)")
                     .toolbar(hideSystemTabBar ? .hidden : .visible, for: .tabBar)
                     .background(
                         ZStack {
@@ -270,7 +262,7 @@ public struct MainTabView: View {
                                     }
                                 }
                             )
-                            if !useCompactNativeHost && !useFullWidthBottomOverlay {
+                            if !useCompactNativeHost {
                                 TabBarLongPressModifier(
                                     tabsKey: "\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)",
                                     isSheetPresented: showNavbarSettings,
@@ -297,62 +289,38 @@ public struct MainTabView: View {
                         }
                     }
 
-                    // ── Volle Breite Liquid-Glass-Tab-Leiste (wenn "Leiste an Tab-Anzahl anpassen" AUS ist) ──
-                    if showFullWidthBottomOverlay {
-                        fullWidthLiquidTabBarOverlay(
-                            availableWidth: rootGeo.size.width,
-                            safeBottom: safeBottom,
-                            isPhoneLandscape: isPhoneLandscape,
-                            landscapeSideInsets: landscapeSideInsets,
-                            isPad: isPad
-                        )
-                        .opacity(isKeyboardVisible ? 0.0 : 1.0)
-                        .allowsHitTesting(!isKeyboardVisible && !showFullscreenPlayer)
-                        .transition(.opacity)
-                        .animation(.spring(response: 0.32, dampingFraction: 1.0), value: customTabsRaw)
-                        .animation(.spring(response: 0.32, dampingFraction: 1.0), value: separateLastTab)
-                        .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
-                        .zIndex(45)
-                    }
-
-                    // ── Native UIKit Liquid-Glass-Tab-Leiste mit dynamischer Kompakt-Breite (wenn "Leiste an Tab-Anzahl anpassen" EIN ist) ──
+                    // ── Native UIKit Liquid-Glass-Tab-Leiste (kompakt oder volle Breite je nach Setting) ──
                     if showCompactNativeHost {
                         compactNativeTabBarOverlay(
                             availableWidth: rootGeo.size.width,
                             safeBottom: safeBottom,
                             isPhoneLandscape: isPhoneLandscape,
                             landscapeSideInsets: landscapeSideInsets,
-                            isPad: isPad
+                            isPad: isPad,
+                            fillWidth: !compactBarWidth
                         )
                         .opacity(isKeyboardVisible ? 0.0 : 1.0)
                         .allowsHitTesting(!isKeyboardVisible && !showFullscreenPlayer)
                         .transition(.opacity)
                         .animation(.spring(response: 0.32, dampingFraction: 1.0), value: customTabsRaw)
                         .animation(.spring(response: 0.32, dampingFraction: 1.0), value: separateLastTab)
+                        .animation(.spring(response: 0.32, dampingFraction: 1.0), value: compactBarWidth)
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
                         .zIndex(45)
                     }
 
                     // ── Dynamische Steuerelement-Leiste (Organischer, fließender Übergang zwischen Vollmodus & Minimiertem Modus) ──
                     if effectiveIsMinimized || playerPresence.hasActiveTrack {
-                        let fullWidthBarHeight: CGFloat = isPhoneLandscape ? 50 : 58
-                        let fullWidthBottomFromScreen: CGFloat = isPhoneLandscape
-                            ? 10
-                            : max(12, safeBottom > 0 ? safeBottom - 12 : 12)
-                        let targetMinimizedBottomFromScreen: CGFloat = useFullWidthBottomOverlay
-                            ? fullWidthBottomFromScreen
-                            : (isPhoneLandscape
-                                ? 12
-                                : (measuredTabBarMetrics.bottomFromBottom > 8
-                                    ? measuredTabBarMetrics.bottomFromBottom
-                                    : (safeBottom > 0 ? max(12, safeBottom - 12) : 12)))
-                        let targetExpandedBottomFromScreen = useFullWidthBottomOverlay
-                            ? (fullWidthBottomFromScreen + fullWidthBarHeight + 7)
-                            : resolvedCompactMiniPlayerBottomFromScreen(
-                                safeBottom: safeBottom,
-                                isPad: isPad,
-                                expectsBottomTabBar: expectsBottomTabBar
-                            )
+                        let targetMinimizedBottomFromScreen: CGFloat = isPhoneLandscape
+                            ? 12
+                            : (measuredTabBarMetrics.bottomFromBottom > 8
+                                ? measuredTabBarMetrics.bottomFromBottom
+                                : (safeBottom > 0 ? max(12, safeBottom - 12) : 12))
+                        let targetExpandedBottomFromScreen = resolvedCompactMiniPlayerBottomFromScreen(
+                            safeBottom: safeBottom,
+                            isPad: isPad,
+                            expectsBottomTabBar: expectsBottomTabBar
+                        )
                         let targetBottomFromScreen = effectiveIsMinimized
                             ? targetMinimizedBottomFromScreen
                             : targetExpandedBottomFromScreen
@@ -656,134 +624,14 @@ public struct MainTabView: View {
         }
     }
 
-    // MARK: - Volle-Breite Liquid-Glass-Tab-Leiste (Spannt über die komplette untere Bildschirmbreite)
-    @ViewBuilder
-    private func fullWidthLiquidTabBarOverlay(
-        availableWidth: CGFloat,
-        safeBottom: CGFloat,
-        isPhoneLandscape: Bool,
-        landscapeSideInsets: (leading: CGFloat, trailing: CGFloat),
-        isPad: Bool
-    ) -> some View {
-        let tabs = currentTabsList
-        let hasDetached = separateLastTab && tabs.count >= 2
-        let pillTabs: [LiquidTabID] = hasDetached ? Array(tabs.dropLast()) : tabs
-        let detachedTab: LiquidTabID? = hasDetached ? tabs.last : nil
-
-        let barHeight: CGFloat = isPhoneLandscape ? 50 : 58
-        let bottomFromScreen: CGFloat = isPhoneLandscape
-            ? 10
-            : max(12, safeBottom > 0 ? safeBottom - 12 : 12)
-        let paddingAboveSafe = max(0, bottomFromScreen - safeBottom)
-        let overlapY = max(0, safeBottom - bottomFromScreen)
-        let baseHorizontalInset: CGFloat = isPhoneLandscape ? 12 : 16
-
-        PortBottomGlassContainer(spacing: isPhoneLandscape ? 8 : 10, glassMergeSpacing: 5) {
-            HStack(spacing: 0) {
-                ForEach(pillTabs) { tab in
-                    let isSelected = (activeLiquidTab == tab)
-                    Button {
-                        if isSelected {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            popTabToRoot(tab)
-                        } else {
-                            selectLiquidTab(tab)
-                        }
-                    } label: {
-                        VStack(spacing: iconsOnly ? 0 : 2) {
-                            Image(systemName: tab.iconName(isSelected: isSelected))
-                                .font(.system(size: isPhoneLandscape ? 17 : (iconsOnly ? 20 : 18), weight: isSelected ? .semibold : .medium))
-                            if !iconsOnly {
-                                Text(tab.title)
-                                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                                    .lineLimit(1)
-                            }
-                        }
-                        .foregroundColor(isSelected ? .white : Color.white.opacity(0.68))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(Color.white.opacity(0.16))
-                                    .padding(4)
-                                    .matchedGeometryEffect(id: "fullwidth_active_tab_pill", in: fullWidthTabPillNamespace)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .accessibilityLabel(tab.title)
-                }
-            }
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.45)
-                    .onEnded { _ in
-                        let generator = UIImpactFeedbackGenerator(style: .medium)
-                        generator.impactOccurred()
-                        isOrderOnlyNavbarSheet = isPad
-                        showNavbarSettings = true
-                    }
-            )
-            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
-            .clipShape(Capsule())
-            .contentShape(Capsule())
-            .portLiquidGlassCapsule(interactive: true)
-            .portGlassEffectID("fullwidth_tab_bar_pill", in: fullWidthBarGlassNamespace)
-
-            if let dTab = detachedTab {
-                let isDetachedSelected = (activeLiquidTab == dTab)
-                Button {
-                    if isDetachedSelected {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        popTabToRoot(dTab)
-                    } else {
-                        selectLiquidTab(dTab)
-                    }
-                } label: {
-                    Image(systemName: dTab.iconName(isSelected: isDetachedSelected))
-                        .font(.system(size: barHeight < 54 ? 18 : 20, weight: isDetachedSelected ? .bold : .semibold))
-                        .foregroundColor(isDetachedSelected ? .white : Color.white.opacity(0.84))
-                        .frame(width: barHeight, height: barHeight)
-                        .background {
-                            if isDetachedSelected {
-                                Circle()
-                                    .fill(Color.white.opacity(0.16))
-                                    .padding(4)
-                            }
-                        }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(PlainButtonStyle())
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.45)
-                        .onEnded { _ in
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.impactOccurred()
-                            isOrderOnlyNavbarSheet = isPad
-                            showNavbarSettings = true
-                        }
-                )
-                .clipShape(Circle())
-                .contentShape(Circle())
-                .portLiquidGlassCircle(interactive: true)
-                .portGlassEffectID("fullwidth_detached_tab_circle", in: fullWidthBarGlassNamespace)
-            }
-        }
-        .frame(maxWidth: isPhoneLandscape ? 500 : (isPad ? 620 : .infinity))
-        .padding(.leading, max(baseHorizontalInset, landscapeSideInsets.leading))
-        .padding(.trailing, max(baseHorizontalInset, landscapeSideInsets.trailing))
-        .padding(.bottom, paddingAboveSafe)
-        .offset(y: overlapY)
-        .animation(.spring(response: 0.30, dampingFraction: 1.0), value: activeLiquidTab)
-    }
-
     @ViewBuilder
     private func compactNativeTabBarOverlay(
         availableWidth: CGFloat,
         safeBottom: CGFloat,
         isPhoneLandscape: Bool,
         landscapeSideInsets: (leading: CGFloat, trailing: CGFloat),
-        isPad: Bool
+        isPad: Bool,
+        fillWidth: Bool
     ) -> some View {
         let tabs = currentTabsList
         let hasDetached = separateLastTab && tabs.count >= 2
@@ -811,7 +659,9 @@ public struct MainTabView: View {
         let desiredPlatterWidth = CGFloat(pillTabs.count) * perTabWidth + 20
         let desiredBarWidth = desiredPlatterWidth + 36
         let maxBarWidth = max(140, maxContainerWidth - bubbleReserveWidth)
-        let resolvedBarWidth = min(maxBarWidth, max(132, desiredBarWidth))
+        let resolvedBarWidth = fillWidth
+            ? maxBarWidth
+            : min(maxBarWidth, max(132, desiredBarWidth))
         let nativeBarHostHeight = max(isPhoneLandscape ? 56 : 64, safeBottom + (isPhoneLandscape ? 46 : 52))
 
         HStack(spacing: -8) {
@@ -819,6 +669,7 @@ public struct MainTabView: View {
                 tabs: pillTabs,
                 activeTab: activeLiquidTab,
                 iconsOnly: iconsOnly,
+                fillWidth: fillWidth,
                 safeBottom: safeBottom,
                 onSelectTab: { tab in
                     if activeLiquidTab == tab {
@@ -1532,7 +1383,7 @@ private func findVisibleTabBarPlatter(in view: UIView, relativeTo tabBar: UITabB
         let f = sub.convert(sub.bounds, to: tabBar)
         if f.height >= 44 && f.height <= 68
             && f.width > tabBar.bounds.width * 0.45
-            && f.width < tabBar.bounds.width - 12
+            && f.width <= tabBar.bounds.width + 2
             && f.minY >= -2 && f.maxY <= tabBar.bounds.height + 4 {
             return sub
         }
@@ -1575,6 +1426,7 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
     let tabs: [LiquidTabID]
     let activeTab: LiquidTabID
     let iconsOnly: Bool
+    let fillWidth: Bool
     let safeBottom: CGFloat
     let onSelectTab: (LiquidTabID) -> Void
     let onLongPress: () -> Void
@@ -1586,6 +1438,7 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
+            fillWidth: fillWidth,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1599,6 +1452,7 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
+            fillWidth: fillWidth,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1611,6 +1465,7 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
     private let tabBar = UITabBar()
     private var tabs: [LiquidTabID] = []
     private var iconsOnly: Bool = false
+    private var fillWidth: Bool = false
     private var customSafeBottom: CGFloat = 0
     private var onSelectTab: ((LiquidTabID) -> Void)?
     private var onLongPress: (() -> Void)?
@@ -1650,6 +1505,7 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
         tabs: [LiquidTabID],
         activeTab: LiquidTabID,
         iconsOnly: Bool,
+        fillWidth: Bool,
         safeBottom: CGFloat,
         onSelectTab: @escaping (LiquidTabID) -> Void,
         onLongPress: @escaping () -> Void,
@@ -1658,6 +1514,18 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
         self.onSelectTab = onSelectTab
         self.onLongPress = onLongPress
         self.onTabBarMetricsMeasured = onTabBarMetricsMeasured
+
+        if self.fillWidth != fillWidth {
+            self.fillWidth = fillWidth
+            if fillWidth {
+                tabBar.itemPositioning = .fill
+            } else {
+                tabBar.itemPositioning = .automatic
+                tabBar.itemWidth = 0
+                tabBar.itemSpacing = 0
+            }
+            setNeedsLayout()
+        }
 
         if abs(self.customSafeBottom - safeBottom) > 0.5 {
             self.customSafeBottom = safeBottom
@@ -1711,6 +1579,28 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
             tabBar.frame = targetFrame
         }
         tabBar.layoutIfNeeded()
+
+        if fillWidth {
+            if let platter = findVisibleTabBarPlatter(in: tabBar, relativeTo: tabBar, depth: 0, maxDepth: 4),
+               platter.bounds.width < (tabBar.bounds.width - 56),
+               !tabs.isEmpty {
+                let targetItemWidth = floor(max(60, (tabBar.bounds.width - 44) / CGFloat(tabs.count)))
+                if tabBar.itemPositioning != .centered || abs(tabBar.itemWidth - targetItemWidth) > 1.0 {
+                    tabBar.itemPositioning = .centered
+                    tabBar.itemSpacing = 0
+                    tabBar.itemWidth = targetItemWidth
+                    tabBar.setNeedsLayout()
+                    tabBar.layoutIfNeeded()
+                }
+            }
+        } else if tabBar.itemPositioning != .automatic || tabBar.itemWidth != 0 {
+            tabBar.itemPositioning = .automatic
+            tabBar.itemWidth = 0
+            tabBar.itemSpacing = 0
+            tabBar.setNeedsLayout()
+            tabBar.layoutIfNeeded()
+        }
+
         measurePlatter()
     }
 
