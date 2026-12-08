@@ -50,6 +50,8 @@ public struct TrackRowView: View {
     public var sourceContext: String? = nil
     public var queueId: String? = nil
     public var onTap: (() -> Void)? = nil
+    public var onEditLocalMetadata: ((Track) -> Void)? = nil
+    public var onDeleteLocalTrack: ((Track) -> Void)? = nil
 
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
@@ -75,7 +77,9 @@ public struct TrackRowView: View {
         excludedPlaylistId: String? = nil,
         sourceContext: String? = nil,
         queueId: String? = nil,
-        onTap: (() -> Void)? = nil
+        onTap: (() -> Void)? = nil,
+        onEditLocalMetadata: ((Track) -> Void)? = nil,
+        onDeleteLocalTrack: ((Track) -> Void)? = nil
     ) {
         self.track = track
         self.index = index
@@ -94,6 +98,8 @@ public struct TrackRowView: View {
         self.sourceContext = sourceContext
         self.queueId = queueId
         self.onTap = onTap
+        self.onEditLocalMetadata = onEditLocalMetadata
+        self.onDeleteLocalTrack = onDeleteLocalTrack
         self._localLiked = State(initialValue: isLiked)
     }
 
@@ -102,15 +108,16 @@ public struct TrackRowView: View {
     }
 
     private var isActuallyDownloaded: Bool {
-        offlineManager.isDownloaded(trackId: track.id)
+        track.isDeviceLocal ? false : offlineManager.isDownloaded(trackId: track.id)
     }
 
     private var isCurrentlyDownloading: Bool {
-        offlineManager.isDownloading(trackId: track.id)
+        track.isDeviceLocal ? false : offlineManager.isDownloading(trackId: track.id)
     }
 
     private var isUnavailableOffline: Bool {
         sessionManager.isOfflineMode &&
+        !track.isDeviceLocal &&
         !isActuallyDownloaded &&
         !track.isLive
     }
@@ -152,15 +159,17 @@ public struct TrackRowView: View {
                         .padding(.trailing, 2)
                 }
 
-                // Heart Like Toggle Button
-                Button(action: toggleLikeAction) {
-                    Image(systemName: localLiked ? "heart.fill" : "heart")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(localLiked ? Color(hex: "#fc3c44") : Color.white.opacity(0.40))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
+                // Heart Like Toggle Button (niemals fuer Handy-Musik)
+                if !track.isDeviceLocal {
+                    Button(action: toggleLikeAction) {
+                        Image(systemName: localLiked ? "heart.fill" : "heart")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(localLiked ? Color(hex: "#fc3c44") : Color.white.opacity(0.40))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PlainButtonStyle())
                 }
-                .buttonStyle(PlainButtonStyle())
 
                 // 3-Dots Action Menu
                 actionMenu
@@ -192,10 +201,14 @@ public struct TrackRowView: View {
             }
         }
         .sheet(isPresented: $showShareSheet) {
-            ShareSheet(activityItems: [
-                "Höre '\(track.title)' von \(track.artist) auf Port Music",
-                serverURL
-            ])
+            if track.isDeviceLocal, let localFileURL = DeviceAudioManager.shared.localAudioFileURL(for: track.id) {
+                ShareSheet(activityItems: [localFileURL])
+            } else {
+                ShareSheet(activityItems: [
+                    "Höre '\(track.title)' von \(track.artist) auf Port Music",
+                    serverURL
+                ])
+            }
         }
         .portTranslucentPlaylistCover(isPresented: $showAddToPlaylistSheet) {
             AddToPlaylistSheet(
@@ -213,8 +226,7 @@ public struct TrackRowView: View {
                 .fill(Color(hex: "#1c1c1f"))
                 .frame(width: 44, height: 44)
 
-            let localCover = OfflineDownloadManager.shared.localCoverFileURL(for: track.id)
-            let resolved = localCover ?? resolveCoverURL(track.coverUrl, serverURL: serverURL)
+            let resolved = resolveTrackCoverURL(track, serverURL: serverURL)
             PortCachedAsyncImage(url: resolved) { img in
                 img
                     .resizable()
@@ -274,7 +286,11 @@ public struct TrackRowView: View {
             }
 
             HStack(spacing: 4) {
-                if isActuallyDownloaded {
+                if track.isDeviceLocal {
+                    Image(systemName: "iphone")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Color.white.opacity(0.55))
+                } else if isActuallyDownloaded {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 11))
                         .foregroundColor(Color(hex: "#00d26a"))
@@ -301,37 +317,39 @@ public struct TrackRowView: View {
     // MARK: - 3-Dots Action Menu
     private var actionMenu: some View {
         Menu {
-            // Offline Download Aktion
-            if offlineManager.isDownloaded(trackId: track.id) {
-                Button(role: .destructive, action: {
-                    let generator = UIImpactFeedbackGenerator(style: .medium)
-                    generator.impactOccurred()
-                    offlineManager.removeDownload(trackId: track.id)
-                }) {
-                    Label("Download entfernen", systemImage: "trash")
-                }
-            } else if offlineManager.isDownloading(trackId: track.id) {
-                Button(action: {}) {
-                    Label("Wird heruntergeladen...", systemImage: "arrow.down.circle")
-                }
-                .disabled(true)
-            } else {
-                Button(action: {
-                    let generator = UIImpactFeedbackGenerator(style: .light)
-                    generator.impactOccurred()
-                    Task {
-                        await offlineManager.downloadTrack(
-                            track: track,
-                            serverURL: serverURL,
-                            token: SessionManager.shared.currentToken
-                        )
+            if !track.isDeviceLocal {
+                // Offline Download Aktion
+                if offlineManager.isDownloaded(trackId: track.id) {
+                    Button(role: .destructive, action: {
+                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                        generator.impactOccurred()
+                        offlineManager.removeDownload(trackId: track.id)
+                    }) {
+                        Label("Download entfernen", systemImage: "trash")
                     }
-                }) {
-                    Label("Herunterladen", systemImage: "arrow.down.circle")
+                } else if offlineManager.isDownloading(trackId: track.id) {
+                    Button(action: {}) {
+                        Label("Wird heruntergeladen...", systemImage: "arrow.down.circle")
+                    }
+                    .disabled(true)
+                } else {
+                    Button(action: {
+                        let generator = UIImpactFeedbackGenerator(style: .light)
+                        generator.impactOccurred()
+                        Task {
+                            await offlineManager.downloadTrack(
+                                track: track,
+                                serverURL: serverURL,
+                                token: SessionManager.shared.currentToken
+                            )
+                        }
+                    }) {
+                        Label("Herunterladen", systemImage: "arrow.down.circle")
+                    }
                 }
-            }
 
-            Divider()
+                Divider()
+            }
 
             Button(action: {
                 let generator = UIImpactFeedbackGenerator(style: .light)
@@ -349,7 +367,7 @@ public struct TrackRowView: View {
                 Label("Zur Warteschlange hinzufügen", systemImage: "text.append")
             }
 
-            if !track.isLive {
+            if !track.isLive && !track.isDeviceLocal {
                 Button(action: {
                     let generator = UIImpactFeedbackGenerator(style: .light)
                     generator.impactOccurred()
@@ -373,34 +391,46 @@ public struct TrackRowView: View {
                 }
             }
 
-            let resolvedArtists = track.resolvedArtists
-            if !resolvedArtists.isEmpty && !track.isLive {
-                if resolvedArtists.count == 1, let singleArtist = resolvedArtists.first {
-                    Button(action: {
-                        navigateToArtist(singleArtist)
-                    }) {
-                        Label("Zu Künstler: \(singleArtist)", systemImage: "person.fill")
-                    }
-                } else {
-                    Menu {
-                        ForEach(resolvedArtists, id: \.self) { artistName in
-                            Button(action: {
-                                navigateToArtist(artistName)
-                            }) {
-                                Label(artistName, systemImage: "person.fill")
-                            }
+            if !track.isDeviceLocal {
+                let resolvedArtists = track.resolvedArtists
+                if !resolvedArtists.isEmpty && !track.isLive {
+                    if resolvedArtists.count == 1, let singleArtist = resolvedArtists.first {
+                        Button(action: {
+                            navigateToArtist(singleArtist)
+                        }) {
+                            Label("Zu Künstler: \(singleArtist)", systemImage: "person.fill")
                         }
-                    } label: {
-                        Label("Zu Künstler", systemImage: "person.2.fill")
+                    } else {
+                        Menu {
+                            ForEach(resolvedArtists, id: \.self) { artistName in
+                                Button(action: {
+                                    navigateToArtist(artistName)
+                                }) {
+                                    Label(artistName, systemImage: "person.fill")
+                                }
+                            }
+                        } label: {
+                            Label("Zu Künstler", systemImage: "person.2.fill")
+                        }
+                    }
+                }
+
+                if let onSelectAlbum = onSelectAlbum, let album = track.album, !album.isEmpty {
+                    Button(action: {
+                        onSelectAlbum(album)
+                    }) {
+                        Label("Zu Album: \(album)", systemImage: "opticaldisc")
                     }
                 }
             }
 
-            if let onSelectAlbum = onSelectAlbum, let album = track.album, !album.isEmpty {
+            if track.isDeviceLocal, let onEditLocalMetadata {
+                Divider()
                 Button(action: {
-                    onSelectAlbum(album)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onEditLocalMetadata(track)
                 }) {
-                    Label("Zu Album: \(album)", systemImage: "opticaldisc")
+                    Label("Metadaten bearbeiten", systemImage: "pencil")
                 }
             }
 
@@ -409,7 +439,17 @@ public struct TrackRowView: View {
             Button(action: {
                 showShareSheet = true
             }) {
-                Label("Teilen", systemImage: "square.and.arrow.up")
+                Label(track.isDeviceLocal ? "Audiodatei teilen" : "Teilen", systemImage: "square.and.arrow.up")
+            }
+
+            if track.isDeviceLocal, let onDeleteLocalTrack {
+                Divider()
+                Button(role: .destructive, action: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onDeleteLocalTrack(track)
+                }) {
+                    Label("Vom Gerät löschen", systemImage: "trash")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")

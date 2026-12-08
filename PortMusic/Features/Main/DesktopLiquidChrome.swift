@@ -525,7 +525,7 @@ public struct DesktopLiquidPlayerBar: View {
                     }
                     .buttonStyle(PortTactileButtonStyle(pressedScale: 0.96))
 
-                    if !isLive {
+                    if !isLive && !track.isDeviceLocal {
                         Button {
                             let generator = UIImpactFeedbackGenerator(style: .medium)
                             generator.impactOccurred()
@@ -742,8 +742,7 @@ public struct DesktopLiquidPlayerBar: View {
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         } else {
-            let offlineCover = offlineManager.localCoverFileURL(for: track.id)
-            let resolved = offlineCover ?? resolveCoverURL(track.coverUrl, serverURL: serverURL)
+            let resolved = resolveTrackCoverURL(track, serverURL: serverURL)
             PortCachedAsyncImage(url: resolved) { img in
                 img
                     .resizable()

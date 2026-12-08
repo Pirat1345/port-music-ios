@@ -572,8 +572,7 @@ public struct FullscreenPlayerView: View {
             let safeTop = hwInsets.top
             let resolvedBackgroundCoverURL: URL? = {
                 guard player.nowPlayingBlurredBackdrop == nil, player.nowPlayingArtwork == nil else { return nil }
-                let offlineCover = player.currentTrack.flatMap { offlineManager.localCoverFileURL(for: $0.id) }
-                return offlineCover ?? resolveCoverURL(player.currentTrack?.coverUrl, serverURL: serverURL)
+                return player.currentTrack.flatMap { resolveTrackCoverURL($0, serverURL: serverURL) }
             }()
 
             let playerContent = ZStack(alignment: .top) {
@@ -1012,8 +1011,7 @@ public struct FullscreenPlayerView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(Color.white.opacity(0.08))
                         .frame(width: 48, height: 48)
-                    let localCover = offlineManager.localCoverFileURL(for: item.id)
-                    let resolved = localCover ?? resolveCoverURL(item.coverUrl, serverURL: serverURL)
+                    let resolved = resolveTrackCoverURL(item, serverURL: serverURL)
                     PortCachedAsyncImage(url: resolved) { img in
                         img
                             .resizable()
@@ -1179,9 +1177,8 @@ public struct FullscreenPlayerView: View {
             : .spring(response: 0.34, dampingFraction: 0.88)
 
         if isLarge {
-            let offlineCover = player.currentTrack.flatMap { offlineManager.localCoverFileURL(for: $0.id) }
             let fallbackURL = player.nowPlayingArtwork == nil
-                ? (offlineCover ?? resolveCoverURL(player.currentTrack?.coverUrl, serverURL: serverURL))
+                ? player.currentTrack.flatMap { resolveTrackCoverURL($0, serverURL: serverURL) }
                 : nil
 
             return AnyView(
@@ -1238,8 +1235,7 @@ public struct FullscreenPlayerView: View {
                         .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 } else {
-                    let offlineCover = player.currentTrack.flatMap { offlineManager.localCoverFileURL(for: $0.id) }
-                    let resolved = offlineCover ?? resolveCoverURL(player.currentTrack?.coverUrl, serverURL: serverURL)
+                    let resolved = player.currentTrack.flatMap { resolveTrackCoverURL($0, serverURL: serverURL) }
                     PortCachedAsyncImage(url: resolved) { image in
                         image
                             .resizable()
@@ -1302,8 +1298,10 @@ public struct FullscreenPlayerView: View {
     }
 
     private var trackActionCircleButtons: some View {
-        HStack(spacing: 10) {
-            if player.currentTrack?.isLive != true {
+        let isDeviceLocal = (player.currentTrack?.isDeviceLocal == true)
+
+        return HStack(spacing: 10) {
+            if player.currentTrack?.isLive != true && !isDeviceLocal {
                 Button(action: {
                     guard let track = player.currentTrack else { return }
                     let generator = UIImpactFeedbackGenerator(style: .medium)
@@ -1336,37 +1334,41 @@ public struct FullscreenPlayerView: View {
 
             Menu {
                 if let current = player.currentTrack {
-                    if offlineManager.isDownloaded(trackId: current.id) {
-                        Button(role: .destructive, action: {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            offlineManager.removeDownload(trackId: current.id)
-                        }) {
-                            Label("Offline-Download entfernen", systemImage: "trash")
-                        }
-                    } else if offlineManager.isDownloading(trackId: current.id) {
-                        Button(action: {}) {
-                            Label("Wird heruntergeladen...", systemImage: "arrow.down.circle")
-                        }
-                        .disabled(true)
-                    } else if !current.isLive {
-                        Button(action: {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            Task {
-                                await offlineManager.downloadTrack(
-                                    track: current,
-                                    serverURL: serverURL,
-                                    token: SessionManager.shared.currentToken
-                                )
+                    if current.isDeviceLocal {
+                        Label("Lokale Handy-Datei (nur Gerät)", systemImage: "iphone")
+                    } else {
+                        if offlineManager.isDownloaded(trackId: current.id) {
+                            Button(role: .destructive, action: {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                offlineManager.removeDownload(trackId: current.id)
+                            }) {
+                                Label("Offline-Download entfernen", systemImage: "trash")
                             }
-                        }) {
-                            Label("Offline speichern", systemImage: "arrow.down.circle")
+                        } else if offlineManager.isDownloading(trackId: current.id) {
+                            Button(action: {}) {
+                                Label("Wird heruntergeladen...", systemImage: "arrow.down.circle")
+                            }
+                            .disabled(true)
+                        } else if !current.isLive {
+                            Button(action: {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                Task {
+                                    await offlineManager.downloadTrack(
+                                        track: current,
+                                        serverURL: serverURL,
+                                        token: SessionManager.shared.currentToken
+                                    )
+                                }
+                            }) {
+                                Label("Offline speichern", systemImage: "arrow.down.circle")
+                            }
                         }
-                    }
 
-                    Divider()
+                        Divider()
+                    }
                 }
 
-                if let cur = player.currentTrack, !cur.isLive {
+                if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal {
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         showAddToPlaylistSheet = true
@@ -1375,7 +1377,7 @@ public struct FullscreenPlayerView: View {
                     }
                 }
 
-                if let cur = player.currentTrack, !cur.isLive {
+                if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal {
                     let resolvedArtists = cur.resolvedArtists
                     if resolvedArtists.count == 1, let singleArtist = resolvedArtists.first {
                         Button(action: {
@@ -1508,22 +1510,22 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Untere Aktionsleiste (Apple Music: Lyrics, AirPlay, Queue)
     public var bottomActionRow: some View {
-        let isLive = (player.currentTrack?.isLive == true)
+        let isLyricsDisabled = (player.currentTrack?.isLive == true || player.currentTrack?.isDeviceLocal == true)
         let activePanel = resolvedActivePanel
-        let isLyricsActive = !isLive && activePanel == .lyrics
+        let isLyricsActive = !isLyricsDisabled && activePanel == .lyrics
         let isQueueActive = activePanel == .queue
 
         return HStack(spacing: 0) {
             // 1. Lyrics Toggle (quote.bubble)
             Button(action: {
-                guard !isLive else { return }
+                guard !isLyricsDisabled else { return }
                 let generator = UIImpactFeedbackGenerator(style: .light)
                 generator.impactOccurred()
                 toggleSidePanel(.lyrics)
             }) {
                 Image(systemName: isLyricsActive ? "quote.bubble.fill" : "quote.bubble")
                     .font(.system(size: 19, weight: .semibold))
-                    .foregroundColor(isLyricsActive ? .white : Color.white.opacity(isLive ? 0.25 : 0.68))
+                    .foregroundColor(isLyricsActive ? .white : Color.white.opacity(isLyricsDisabled ? 0.25 : 0.68))
                     .frame(width: 40, height: 40)
                     .background(
                         Circle()
@@ -1533,7 +1535,7 @@ public struct FullscreenPlayerView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
-            .disabled(isLive)
+            .disabled(isLyricsDisabled)
 
             // 2. Native AirPlay Audio-Picker
             PortAirPlayRouteButton()
@@ -1690,8 +1692,7 @@ public struct FullscreenPlayerView: View {
                                             .fill(Color.white.opacity(0.08))
                                             .frame(width: coverSide, height: coverSide)
 
-                                        let localCover = offlineManager.localCoverFileURL(for: item.id)
-                                        let resolved = localCover ?? resolveCoverURL(item.coverUrl, serverURL: serverURL)
+                                        let resolved = resolveTrackCoverURL(item, serverURL: serverURL)
                                         PortCachedAsyncImage(url: resolved) { img in
                                             img.resizable().aspectRatio(contentMode: .fill)
                                                 .frame(width: coverSide, height: coverSide)
@@ -1784,6 +1785,15 @@ public struct FullscreenPlayerView: View {
     private func loadTrackExtras() async {
         guard let track = player.currentTrack else { return }
 
+        if track.isDeviceLocal {
+            await MainActor.run {
+                self.isFavorite = false
+                self.lyricsLines = []
+                self.isLoadingLyrics = false
+            }
+            return
+        }
+
         // Favoriten-Status (inkl. Offline-Vormerkung) sofort synchronisieren
         let localFav = FavoritesManager.shared.isFavorite(trackId: track.id)
         await MainActor.run {
@@ -1862,14 +1872,14 @@ public struct FullscreenPlayerView: View {
                 .font(.system(size: fontSize, weight: .regular))
                 .foregroundColor(Color.white.opacity(0.75))
                 .lineLimit(1)
-            if let cur = player.currentTrack, !cur.isLive, !cur.resolvedArtists.isEmpty {
+            if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal, !cur.resolvedArtists.isEmpty {
                 Image(systemName: "chevron.right")
                     .font(.system(size: chevronSize, weight: .semibold))
                     .foregroundColor(Color.white.opacity(0.45))
             }
         }
 
-        if let cur = player.currentTrack, !cur.isLive {
+        if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal {
             let artists = cur.resolvedArtists
             if artists.count > 1 {
                 Menu {
@@ -2212,6 +2222,9 @@ private struct FullscreenScrubberView: View {
                     }
 
                     let qualityTitle: String = {
+                        if let current = player.currentTrack, current.isDeviceLocal {
+                            return "Lokal"
+                        }
                         if let current = player.currentTrack,
                            player.isPlayingOffline || offlineManager.isDownloaded(trackId: current.id) {
                             let offlineQ = offlineManager.resolvedAudioQuality(for: current.id)
@@ -2361,7 +2374,7 @@ public struct QueueSheetView: View {
     public let onClose: () -> Void
 
     private var hasNonDownloadedQueueItems: Bool {
-        player.queue.contains { !offlineManager.isDownloaded(trackId: $0.id) }
+        player.queue.contains { !offlineManager.isDownloaded(trackId: $0.id) && !$0.isDeviceLocal }
     }
 
     public var body: some View {
@@ -2438,8 +2451,9 @@ public struct QueueSheetView: View {
     @ViewBuilder
     private func queueRow(index: Int, item: Track) -> some View {
         let isCurrent = (index == player.queueIndex)
-        let isDownloaded = offlineManager.isDownloaded(trackId: item.id)
-        let isUnavailableOffline = sessionManager.isOfflineMode && !isDownloaded && !isCurrent
+        let isDeviceLocal = item.isDeviceLocal
+        let isDownloaded = !isDeviceLocal && offlineManager.isDownloaded(trackId: item.id)
+        let isUnavailableOffline = sessionManager.isOfflineMode && !isDownloaded && !isDeviceLocal && !isCurrent
 
         Button(action: {
             guard !isUnavailableOffline else { return }
@@ -2460,7 +2474,11 @@ public struct QueueSheetView: View {
                         .lineLimit(1)
 
                     HStack(spacing: 4) {
-                        if isDownloaded {
+                        if isDeviceLocal {
+                            Image(systemName: "iphone")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(Color.white.opacity(0.60))
+                        } else if isDownloaded {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 11))
                                 .foregroundColor(Color(hex: "#00d26a"))
@@ -2498,8 +2516,7 @@ public struct QueueSheetView: View {
                 .fill(Color.white.opacity(0.08))
                 .frame(width: 38, height: 38)
 
-            let localCover = offlineManager.localCoverFileURL(for: track.id)
-            let resolved = localCover ?? resolveCoverURL(track.coverUrl, serverURL: serverURL)
+            let resolved = resolveTrackCoverURL(track, serverURL: serverURL)
             PortCachedAsyncImage(url: resolved) { image in
                 image
                     .resizable()

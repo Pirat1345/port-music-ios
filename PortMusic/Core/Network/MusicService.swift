@@ -313,6 +313,7 @@ public final class MusicService {
 
     // MARK: - Stream URL Builder
     public func streamURL(for track: Track, serverURL: String, qualityOverride: String? = nil) -> URL? {
+        guard !track.isDeviceLocal else { return nil }
         let base = cleanURL(serverURL)
 
         // Live-Radio-Sender explizit ueber /api/radio/stream routen (HLS .m3u8 direkt fuer AVPlayer)
@@ -373,6 +374,7 @@ public final class MusicService {
     /// Wärmt den Stream-Resolver & Server-Disk-Cache für nachfolgende Queue-Titel im Voraus auf.
     public func prefetchStream(for track: Track, serverURL: String) {
         guard !track.isLive,
+              !track.isDeviceLocal,
               !serverURL.isEmpty,
               PortNetworkFirewall.shared.allowsOnlineRequests,
               !PortNetworkFirewall.shared.isDataSaverActive else {
@@ -1679,7 +1681,8 @@ public final class MusicService {
     }
 
     public func enqueueListeningEvent(_ event: ListeningEventPayload, userId: String? = nil) {
-        guard !event.trackId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !event.trackId.hasPrefix(Track.deviceLocalPrefix),
+              !event.trackId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               event.listenedSec >= 2.0 else {
             return
         }
@@ -1825,6 +1828,7 @@ public final class MusicService {
     }
 
     public func reportPlayback(track: Track, serverURL: String, token: String?) async {
+        guard !track.isDeviceLocal else { return }
         let base = cleanURL(serverURL)
         let devId = currentDeviceId
         guard !base.isEmpty else { return }
@@ -2228,7 +2232,7 @@ public final class MusicService {
     // MARK: - Check Favorite (/api/favorites/:id)
     public func checkIsFavorite(trackId: String, serverURL: String, token: String?) async -> Bool {
         let trimmed = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix(Track.deviceLocalPrefix) else { return false }
 
         // Lokale ausstehende Offline-Aenderung hat Vorrang bis zum Server-Abgleich
         if let pendingVal = await MainActor.run(body: { FavoritesManager.shared.pendingMutations[trimmed]?.isFavorite }) {
@@ -2412,6 +2416,7 @@ public final class MusicService {
     // MARK: - Toggle Favorite (/api/favorites)
     @discardableResult
     public func toggleFavorite(trackId: String, serverURL: String, token: String?) async -> Bool {
+        guard !trackId.hasPrefix(Track.deviceLocalPrefix) else { return false }
         let isCurrentlyFav = await checkIsFavorite(trackId: trackId, serverURL: serverURL, token: token)
         if isCurrentlyFav {
             return await removeFavorite(trackId: trackId, serverURL: serverURL, token: token)
@@ -2423,6 +2428,7 @@ public final class MusicService {
 
     @discardableResult
     public func toggleFavorite(track: Track, desiredState: Bool? = nil, serverURL: String, token: String?) async -> Bool {
+        guard !track.isDeviceLocal else { return false }
         let targetState: Bool
         if let explicit = desiredState {
             targetState = explicit
@@ -2554,7 +2560,7 @@ public final class MusicService {
 
     // MARK: - Synchronized Lyrics Retrieval (Feature #18)
     public func fetchLyrics(trackId: String, title: String, artist: String, album: String? = nil, durationSeconds: Double? = nil, serverURL: String, token: String? = nil) async -> String? {
-        guard !serverURL.isEmpty else { return nil }
+        guard !trackId.hasPrefix(Track.deviceLocalPrefix), !serverURL.isEmpty else { return nil }
         let cleanBase = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let cacheKey = "\(cleanBase)|\(trackId.lowercased())|\(title.lowercased())|\(artist.lowercased())"
 

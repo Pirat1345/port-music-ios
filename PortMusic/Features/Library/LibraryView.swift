@@ -17,6 +17,7 @@ public struct LibraryView: View {
     }
     @ObservedObject private var favoritesManager = FavoritesManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
+    @ObservedObject private var deviceAudioManager = DeviceAudioManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
     @ObservedObject private var jamManager = JamManager.shared
 
@@ -59,7 +60,8 @@ public struct LibraryView: View {
             LibraryCategoryConfig(id: "jam", label: "Jam", iconName: "person.2.wave.2.fill", visible: true),
             LibraryCategoryConfig(id: "songs", label: "Songs", iconName: "music.note", visible: true),
             LibraryCategoryConfig(id: "downloaded", label: "Heruntergeladen", iconName: "arrow.down.circle.fill", visible: true),
-            LibraryCategoryConfig(id: "local-files", label: "Lokale Dateien", iconName: "doc.badge.gearshape.fill", visible: true),
+            LibraryCategoryConfig(id: "local-files", label: "Lokale Dateien", iconName: "iphone", visible: true),
+            LibraryCategoryConfig(id: "server-files", label: "Server-Dateien", iconName: "externaldrive.connected.to.line.below", visible: true),
             LibraryCategoryConfig(id: "history", label: "Zuletzt gehört", iconName: "clock.arrow.circlepath", visible: true)
         ]
     }
@@ -83,6 +85,8 @@ public struct LibraryView: View {
                 result.insert(def, at: albumsIdx + 1)
             } else if def.id == "jam", let radioIdx = result.firstIndex(where: { $0.id == "radio" }) {
                 result.insert(def, at: radioIdx + 1)
+            } else if def.id == "server-files", let localIdx = result.firstIndex(where: { $0.id == "local-files" }) {
+                result.insert(def, at: localIdx + 1)
             } else {
                 result.append(def)
             }
@@ -648,6 +652,10 @@ public struct LibraryView: View {
 
                         if cat.id == "downloaded", !offlineManager.downloadedTrackIds.isEmpty {
                             Text(String(offlineManager.downloadedTrackIds.count))
+                                .font(.system(size: 14))
+                                .foregroundColor(Color.white.opacity(0.45))
+                        } else if cat.id == "local-files", deviceAudioManager.count > 0 {
+                            Text(String(deviceAudioManager.count))
                                 .font(.system(size: 14))
                                 .foregroundColor(Color.white.opacity(0.45))
                         } else if cat.id == "jam", jamManager.isInJam {

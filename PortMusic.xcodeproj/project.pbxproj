@@ -20,6 +20,7 @@
 		0020006F9D3D7349E86C5A2C /* PortNetworkFirewall.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010006F1B8C9E28416570D8 /* PortNetworkFirewall.swift */; };
 		00200070C0D718CFDBB63857 /* ServerPingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000702212109468E16680 /* ServerPingService.swift */; };
 		00200071A31AF6D9DC040AF2 /* OfflineDownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010007197AF00C823A3F960 /* OfflineDownloadManager.swift */; };
+		002000C1A1B2C3D4E5F60001 /* DeviceAudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000C1A1B2C3D4E5F60001 /* DeviceAudioManager.swift */; };
 		00200072CAEF33500904FE72 /* AudioPlayerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00100072A115FE8D48E22E23 /* AudioPlayerManager.swift */; };
 		002000737C391636896761B4 /* FavoritesManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00100073962275448C1AB124 /* FavoritesManager.swift */; };
 		00200074DEC7F82A82C16321 /* PodcastProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00100074E91BFCD2C29698C1 /* PodcastProgressStore.swift */; };
@@ -63,6 +64,7 @@
 		0020009A80E9C58C00897BD1 /* LibraryCategoryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009AF8ACAF121BFA0AB9 /* LibraryCategoryDetailView.swift */; };
 		0020009BA1C0ADA664167B42 /* LibraryCategoryReorderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009B7A9AA515CB483589 /* LibraryCategoryReorderSheet.swift */; };
 		0020009C911BB5C5613EBDD7 /* LibraryLocalFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009C3B1C2E4A3106DBE1 /* LibraryLocalFilesView.swift */; };
+		002000C2A1B2C3D4E5F60002 /* LibraryServerAudioFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000C2A1B2C3D4E5F60002 /* LibraryServerAudioFilesView.swift */; };
 		0020009D7B249C6EBDEB0FFD /* LibraryPodcastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009D462F04D0734FC965 /* LibraryPodcastsView.swift */; };
 		0020009EA21D3ACEA24CFF96 /* LibraryRadioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009E01F6B0CD8F61E797 /* LibraryRadioView.swift */; };
 		0020009F0788A9B6255D4D8C /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009F6A4AA788A0CF8F87 /* LibraryView.swift */; };
@@ -129,6 +131,7 @@
 		0010006F1B8C9E28416570D8 /* PortNetworkFirewall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PortNetworkFirewall.swift"; sourceTree = "<group>"; };
 		001000702212109468E16680 /* ServerPingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ServerPingService.swift"; sourceTree = "<group>"; };
 		0010007197AF00C823A3F960 /* OfflineDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OfflineDownloadManager.swift"; sourceTree = "<group>"; };
+		001000C1A1B2C3D4E5F60001 /* DeviceAudioManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Offline/DeviceAudioManager.swift"; sourceTree = "<group>"; };
 		00100072A115FE8D48E22E23 /* AudioPlayerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AudioPlayerManager.swift"; sourceTree = "<group>"; };
 		00100073962275448C1AB124 /* FavoritesManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FavoritesManager.swift"; sourceTree = "<group>"; };
 		00100074E91BFCD2C29698C1 /* PodcastProgressStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PodcastProgressStore.swift"; sourceTree = "<group>"; };
@@ -172,6 +175,7 @@
 		0010009AF8ACAF121BFA0AB9 /* LibraryCategoryDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryCategoryDetailView.swift"; sourceTree = "<group>"; };
 		0010009B7A9AA515CB483589 /* LibraryCategoryReorderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryCategoryReorderSheet.swift"; sourceTree = "<group>"; };
 		0010009C3B1C2E4A3106DBE1 /* LibraryLocalFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryLocalFilesView.swift"; sourceTree = "<group>"; };
+		001000C2A1B2C3D4E5F60002 /* LibraryServerAudioFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryServerAudioFilesView.swift"; sourceTree = "<group>"; };
 		0010009D462F04D0734FC965 /* LibraryPodcastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryPodcastsView.swift"; sourceTree = "<group>"; };
 		0010009E01F6B0CD8F61E797 /* LibraryRadioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryRadioView.swift"; sourceTree = "<group>"; };
 		0010009F6A4AA788A0CF8F87 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryView.swift"; sourceTree = "<group>"; };
@@ -389,6 +393,7 @@
 			children = (
 				00100099AC23E75CBB22F5C5 /* LibraryAlbumsView.swift */,
 				0010009AF8ACAF121BFA0AB9 /* LibraryCategoryDetailView.swift */,
+				001000C2A1B2C3D4E5F60002 /* LibraryServerAudioFilesView.swift */,
 				0010009F6A4AA788A0CF8F87 /* LibraryView.swift */,
 				001000A0C0F09D132003F47A /* LikedSongsView.swift */,
 				001000A13C04FC3471404254 /* PlaylistDetailView.swift */,
@@ -639,6 +644,7 @@
 				0020006F9D3D7349E86C5A2C /* PortNetworkFirewall.swift in Sources */,
 				00200070C0D718CFDBB63857 /* ServerPingService.swift in Sources */,
 				00200071A31AF6D9DC040AF2 /* OfflineDownloadManager.swift in Sources */,
+				002000C1A1B2C3D4E5F60001 /* DeviceAudioManager.swift in Sources */,
 				00200072CAEF33500904FE72 /* AudioPlayerManager.swift in Sources */,
 				002000737C391636896761B4 /* FavoritesManager.swift in Sources */,
 				00200074DEC7F82A82C16321 /* PodcastProgressStore.swift in Sources */,
@@ -682,6 +688,7 @@
 				0020009A80E9C58C00897BD1 /* LibraryCategoryDetailView.swift in Sources */,
 				0020009BA1C0ADA664167B42 /* LibraryCategoryReorderSheet.swift in Sources */,
 				0020009C911BB5C5613EBDD7 /* LibraryLocalFilesView.swift in Sources */,
+				002000C2A1B2C3D4E5F60002 /* LibraryServerAudioFilesView.swift in Sources */,
 				0020009D7B249C6EBDEB0FFD /* LibraryPodcastsView.swift in Sources */,
 				0020009EA21D3ACEA24CFF96 /* LibraryRadioView.swift in Sources */,
 				0020009F0788A9B6255D4D8C /* LibraryView.swift in Sources */,

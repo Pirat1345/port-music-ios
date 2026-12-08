@@ -201,6 +201,12 @@ public struct Track: Identifiable, Codable, Equatable, Hashable {
     public let releaseYear: Int?
     public let mediaType: String?
 
+    public static let deviceLocalPrefix = "device_local:"
+
+    public var isDeviceLocal: Bool {
+        id.hasPrefix(Self.deviceLocalPrefix)
+    }
+
     public var resolvedArtists: [String] {
         PortArtistParser.resolve(displayArtist: artist, explicitArtists: artists)
     }

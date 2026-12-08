@@ -60,7 +60,7 @@ public final class FavoritesManager: ObservableObject {
 
     public func enqueueMutation(track: Track, isFavorite: Bool) {
         let trimmed = track.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !track.isDeviceLocal else { return }
 
         if isFavorite {
             favoritedTrackIds.insert(trimmed)

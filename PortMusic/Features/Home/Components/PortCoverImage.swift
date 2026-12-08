@@ -1,6 +1,17 @@
 import SwiftUI
 import WebKit
 
+@MainActor
+public func resolveTrackCoverURL(_ track: Track, serverURL: String) -> URL? {
+    if track.isDeviceLocal {
+        return DeviceAudioManager.shared.localCoverFileURL(for: track.id)
+    }
+    if let offlineCover = OfflineDownloadManager.shared.localCoverFileURL(for: track.id) {
+        return offlineCover
+    }
+    return resolveCoverURL(track.coverUrl, serverURL: serverURL)
+}
+
 public func resolveCoverURL(_ raw: String?, serverURL: String) -> URL? {
     guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
         return nil

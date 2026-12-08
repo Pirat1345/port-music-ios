@@ -288,8 +288,7 @@ public struct PlayerBarView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .shadow(color: Color.black.opacity(0.30), radius: 3, y: 1)
                 } else {
-                    let offlineCover = offlineManager.localCoverFileURL(for: track.id)
-                    let resolved = offlineCover ?? resolveCoverURL(track.coverUrl, serverURL: serverURL)
+                    let resolved = resolveTrackCoverURL(track, serverURL: serverURL)
                     PortCachedAsyncImage(url: resolved) { image in
                         image
                             .resizable()
@@ -314,6 +313,10 @@ public struct PlayerBarView: View {
                             .font(.system(size: 10, weight: .heavy, design: .rounded))
                             .tracking(0.8)
                             .foregroundColor(Color(hex: "#ff453a"))
+                    } else if track.isDeviceLocal {
+                        Image(systemName: "iphone")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(Color.white.opacity(0.65))
                     } else if isOfflineTrack {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.system(size: 11))
@@ -376,8 +379,7 @@ public struct PlayerBarView: View {
                             .frame(width: 32, height: 32)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     } else {
-                        let offlineCover = offlineManager.localCoverFileURL(for: track.id)
-                        let resolved = offlineCover ?? resolveCoverURL(track.coverUrl, serverURL: serverURL)
+                        let resolved = resolveTrackCoverURL(track, serverURL: serverURL)
                         PortCachedAsyncImage(url: resolved) { image in
                             image
                                 .resizable()
@@ -409,6 +411,10 @@ public struct PlayerBarView: View {
                                     .font(.system(size: 10, weight: .heavy, design: .rounded))
                                     .tracking(0.8)
                                     .foregroundColor(Color(hex: "#ff453a"))
+                            } else if track.isDeviceLocal {
+                                Image(systemName: "iphone")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(Color.white.opacity(0.65))
                             } else if isOfflineTrack {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .font(.system(size: 10.5))
@@ -434,6 +440,10 @@ public struct PlayerBarView: View {
                                         .tracking(0.8)
                                         .foregroundColor(Color(hex: "#ff453a"))
                                 }
+                            } else if track.isDeviceLocal {
+                                Image(systemName: "iphone")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(Color.white.opacity(0.65))
                             } else if isOfflineTrack {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .font(.system(size: 10.5))

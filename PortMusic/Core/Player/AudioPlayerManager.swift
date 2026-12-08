@@ -177,6 +177,16 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private func localPlaybackFileURL(for trackId: String) -> URL? {
+        DeviceAudioManager.shared.localAudioFileURL(for: trackId)
+            ?? OfflineDownloadManager.shared.localAudioFileURL(for: trackId)
+    }
+
+    private func localPlaybackCoverURL(for trackId: String) -> URL? {
+        DeviceAudioManager.shared.localCoverFileURL(for: trackId)
+            ?? OfflineDownloadManager.shared.localCoverFileURL(for: trackId)
+    }
+
     // MARK: - Last Played State Persistence & Restoration
     public func loadPersistedPlayerState() {
         if self.currentTrack != nil { return }
@@ -207,7 +217,7 @@ public final class AudioPlayerManager: ObservableObject {
                 self.queue = [track]
                 self.queueIndex = 0
             }
-            self.isPlayingOffline = OfflineDownloadManager.shared.localAudioFileURL(for: track.id) != nil
+            self.isPlayingOffline = localPlaybackFileURL(for: track.id) != nil
             loadArtwork(from: track.coverUrl)
         }
     }
@@ -233,7 +243,7 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func promoteTrackToRecentHistory(_ track: Track) {
-        guard !track.isLive else { return }
+        guard !track.isLive, !track.isDeviceLocal else { return }
         if let existingIdx = self.recentTracks.firstIndex(where: { $0.id == track.id }) {
             self.recentTracks.remove(at: existingIdx)
         }
@@ -287,7 +297,7 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func enqueueSessionEvent(_ sess: ActiveListenSession, isComplete: Bool, syncIfOnline: Bool) {
-        guard sess.activeListenedSec >= 2.0 else { return }
+        guard !sess.track.isDeviceLocal, sess.activeListenedSec >= 2.0 else { return }
         let payload = buildEventPayload(from: sess, isComplete: isComplete)
         let uid = SessionManager.shared.currentUser?.id
         MusicService.shared.enqueueListeningEvent(payload, userId: uid)
@@ -543,7 +553,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         let downloader = OfflineDownloadManager.shared
-        if !requested.isLive && downloader.localAudioFileURL(for: requested.id) != nil {
+        if !requested.isLive && localPlaybackFileURL(for: requested.id) != nil {
             return (requested, contextQueue)
         }
 
@@ -559,16 +569,16 @@ public final class AudioPlayerManager: ObservableObject {
 
         if let startIdx = candidatePool.firstIndex(where: { $0.id == requested.id }) {
             let after = candidatePool.indices.dropFirst(startIdx + 1).first {
-                downloader.localAudioFileURL(for: candidatePool[$0].id) != nil
+                localPlaybackFileURL(for: candidatePool[$0].id) != nil
             }
             let wrapped = after ?? candidatePool.indices.first {
-                downloader.localAudioFileURL(for: candidatePool[$0].id) != nil
+                localPlaybackFileURL(for: candidatePool[$0].id) != nil
             }
             if let matchIdx = wrapped {
                 return (candidatePool[matchIdx], candidatePool)
             }
         } else if let firstInPool = candidatePool.first(where: {
-            downloader.localAudioFileURL(for: $0.id) != nil
+            localPlaybackFileURL(for: $0.id) != nil
         }) {
             return (firstInPool, candidatePool)
         }
@@ -592,7 +602,7 @@ public final class AudioPlayerManager: ObservableObject {
 
         if let current = currentTrack,
            !current.isLive,
-           OfflineDownloadManager.shared.localAudioFileURL(for: current.id) != nil {
+           localPlaybackFileURL(for: current.id) != nil {
             self.isPlayingOffline = true
             return
         }
@@ -715,7 +725,7 @@ public final class AudioPlayerManager: ObservableObject {
             self.currentServerURL = sUrl
         }
         if JamManager.shared.isInJam {
-            if track.isLive {
+            if track.isLive || track.isDeviceLocal {
                 JamManager.shared.leaveJam()
             } else {
                 JamManager.shared.playTrackInJam(track, queue: contextQueue, startAt: startAt ?? 0.0)
@@ -809,15 +819,15 @@ public final class AudioPlayerManager: ObservableObject {
         DebugLogStore.shared.log(
             tag: track.isLive ? "play:live" : "call:play",
             category: .stream,
-            message: "\(track.title) (\(track.artist)) offline=\(OfflineDownloadManager.shared.localAudioFileURL(for: track.id) != nil) quality=\(qualityOverride ?? "default")"
+            message: "\(track.title) (\(track.artist)) offline=\(localPlaybackFileURL(for: track.id) != nil) quality=\(qualityOverride ?? "default")"
         )
         let initialSeek = (startAt ?? 0.0) > 1.0 && !track.isLive ? startAt : nil
         self.pendingSeekTime = initialSeek
         self.currentTime = initialSeek ?? 0.0
         self.duration = track.isLive ? 0.0 : parseDurationSeconds(from: track)
 
-        // Background-Metadaten-Anreicherung falls Dauer unbekannt (0s) und online (niemals fuer Live-Radio)
-        if !track.isLive && self.duration <= 0 && SessionManager.shared.allowsOnlineRequests {
+        // Background-Metadaten-Anreicherung falls Dauer unbekannt (0s) und online (niemals fuer Live-Radio oder Handy-Musik)
+        if !track.isLive && !track.isDeviceLocal && self.duration <= 0 && SessionManager.shared.allowsOnlineRequests {
             let searchQ = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
             if !searchQ.isEmpty {
                 let trackId = track.id
@@ -839,23 +849,27 @@ public final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        // Neue aktive Session anlegen (erst ab >= 30s wird Track zu Zuletzt gehoert promoviert — keine 0s-Leichen)
+        // Neue aktive Session anlegen (erst ab >= 30s wird Track zu Zuletzt gehoert promoviert — keine 0s-Leichen; niemals fuer Handy-Musik)
         if !isQualityRetry {
-            self.activeListenSession = ActiveListenSession(
-                clientEventId: UUID().uuidString,
-                track: track,
-                sourceContext: self.activeSourceContext,
-                startedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
-                activeListenedSec: 0.0,
-                lastObservedPlayerSec: initialSeek ?? 0.0,
-                lastCheckpointSentSec: 0.0,
-                hasPromotedToRecent: false
-            )
+            if track.isDeviceLocal {
+                self.activeListenSession = nil
+            } else {
+                self.activeListenSession = ActiveListenSession(
+                    clientEventId: UUID().uuidString,
+                    track: track,
+                    sourceContext: self.activeSourceContext,
+                    startedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+                    activeListenedSec: 0.0,
+                    lastObservedPlayerSec: initialSeek ?? 0.0,
+                    lastCheckpointSentSec: 0.0,
+                    hasPromotedToRecent: false
+                )
+            }
         }
 
-        // Background Playback Reporting to server (debounced bei schnellem Skippen)
+        // Background Playback Reporting to server (debounced bei schnellem Skippen; niemals fuer Handy-Musik)
         playbackReportTask?.cancel()
-        if SessionManager.shared.allowsOnlineRequests {
+        if !track.isDeviceLocal && SessionManager.shared.allowsOnlineRequests {
             playbackReportTask = Task {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard !Task.isCancelled else { return }
@@ -863,8 +877,8 @@ public final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        // Hybrid-Wiedergabe: Bevorzuge lokale Offline-Datei, falls vorhanden (0 ms Latenz, kein Traffic)
-        let localFileURL = OfflineDownloadManager.shared.localAudioFileURL(for: track.id)
+        // Hybrid-Wiedergabe: Bevorzuge lokale Handy-/Offline-Datei, falls vorhanden (0 ms Latenz, kein Traffic)
+        let localFileURL = localPlaybackFileURL(for: track.id)
         let isOfflinePlayback = (localFileURL != nil)
         let resolvedQualityKey = qualityOverride ?? PortNetworkFirewall.shared.effectiveAudioQuality
 
@@ -993,6 +1007,7 @@ public final class AudioPlayerManager: ObservableObject {
         let effectiveURL = serverURL ?? currentServerURL ?? SessionManager.shared.serverURL ?? ""
         guard !effectiveURL.isEmpty,
               !seedTrack.isLive,
+              !seedTrack.isDeviceLocal,
               isExternalNextSongRecommendationsEnabled,
               SessionManager.shared.allowsOnlineRequests else {
             return
@@ -1099,6 +1114,17 @@ public final class AudioPlayerManager: ObservableObject {
         persistRecentTracks()
     }
 
+    public func refreshTrackMetadata(_ updated: Track) {
+        if currentTrack?.id == updated.id {
+            currentTrack = updated
+            updateNowPlayingInfo()
+            persistPlayerState()
+        }
+        for idx in queue.indices where queue[idx].id == updated.id {
+            queue[idx] = updated
+        }
+    }
+
     public func togglePlayPause() {
         if JamManager.shared.isInJam {
             JamManager.shared.togglePlayPause()
@@ -1185,7 +1211,7 @@ public final class AudioPlayerManager: ObservableObject {
 
         if SessionManager.shared.isOfflineMode || !SessionManager.shared.allowsOnlineRequests {
             let downloader = OfflineDownloadManager.shared
-            let playableIndices = queue.indices.filter { downloader.localAudioFileURL(for: queue[$0].id) != nil }
+            let playableIndices = queue.indices.filter { localPlaybackFileURL(for: queue[$0].id) != nil }
 
             if isShuffle && playableIndices.count > 1 {
                 let candidates = playableIndices.filter { $0 != queueIndex }
@@ -1282,7 +1308,7 @@ public final class AudioPlayerManager: ObservableObject {
             self.queueIndex = nextIndex
             let nextTrack = queue[nextIndex]
             play(track: nextTrack, from: queue, serverURL: activeURL, sourceContext: activeSourceContext, queueId: activeQueueId)
-            if triggeredSkipRecovery, isExternalNextSongRecommendationsEnabled, SessionManager.shared.allowsOnlineRequests {
+            if triggeredSkipRecovery, !nextTrack.isDeviceLocal, isExternalNextSongRecommendationsEnabled, SessionManager.shared.allowsOnlineRequests {
                 if let cleanSeed = lastQualifiedSeedTrack ?? (!trackMatchesBlockedArtists(nextTrack) && !sessionEarlySkippedIds.contains(nextTrack.id) ? nextTrack : nil) {
                     seedRecommendationsAfterCurrentTrack(cleanSeed, serverURL: activeURL)
                 }
@@ -1293,7 +1319,7 @@ public final class AudioPlayerManager: ObservableObject {
             play(track: firstTrack, from: queue, serverURL: activeURL, sourceContext: activeSourceContext, queueId: activeQueueId)
         } else {
             let autoplayEnabled = UserDefaults.standard.object(forKey: "playback_autoplay_enabled") as? Bool ?? true
-            if autoplayEnabled {
+            if autoplayEnabled && currentTrack?.isDeviceLocal != true {
                 extendAutoplayQueueAndPlayNext(serverURL: activeURL)
             } else {
                 finalizeActiveListenSession(isComplete: false, syncIfOnline: true)
@@ -1304,7 +1330,7 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func extendAutoplayQueueAndPlayNext(serverURL: String) {
-        guard !isExtendingAutoplay else { return }
+        guard !isExtendingAutoplay, currentTrack?.isDeviceLocal != true else { return }
         isExtendingAutoplay = true
         let seedTrackId = self.currentTrack?.id
         let rawSeedTrack = self.currentTrack
@@ -1456,10 +1482,9 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         if SessionManager.shared.isOfflineMode || !SessionManager.shared.allowsOnlineRequests {
-            let downloader = OfflineDownloadManager.shared
             var idx = queueIndex - 1
             while idx >= 0 && idx < queue.count {
-                if downloader.localAudioFileURL(for: queue[idx].id) != nil {
+                if localPlaybackFileURL(for: queue[idx].id) != nil {
                     self.queueIndex = idx
                     self.isNavigatingBackward = true
                     startPlayback(
@@ -1479,7 +1504,7 @@ public final class AudioPlayerManager: ObservableObject {
                 idx -= 1
             }
 
-            if let prevPastIdx = pastTracks.lastIndex(where: { downloader.localAudioFileURL(for: $0.id) != nil }) {
+            if let prevPastIdx = pastTracks.lastIndex(where: { localPlaybackFileURL(for: $0.id) != nil }) {
                 let prevTrack = pastTracks.remove(at: prevPastIdx)
                 let targetIdx: Int
                 if let existingIdx = self.queue.firstIndex(where: { $0.id == prevTrack.id }) {
@@ -1506,7 +1531,7 @@ public final class AudioPlayerManager: ObservableObject {
             }
 
             if let prevRecent = recentTracks.first(where: {
-                $0.id != currentTrack?.id && downloader.localAudioFileURL(for: $0.id) != nil
+                $0.id != currentTrack?.id && localPlaybackFileURL(for: $0.id) != nil
             }) {
                 let targetIdx: Int
                 if let existingIdx = self.queue.firstIndex(where: { $0.id == prevRecent.id }) {
@@ -1669,14 +1694,15 @@ public final class AudioPlayerManager: ObservableObject {
         let insertIndex = min(queueIndex + 1, queue.count)
         queue.insert(track, at: insertIndex)
         clearPreloadedItems(keepOfflineOnly: false)
-        if let activeURL = currentServerURL ?? SessionManager.shared.serverURL,
+        if !track.isDeviceLocal,
+           let activeURL = currentServerURL ?? SessionManager.shared.serverURL,
            SessionManager.shared.allowsOnlineRequests,
            !SessionManager.shared.isDataSaverActive {
             MusicService.shared.prefetchStream(for: track, serverURL: activeURL)
             prepareNextTrackPrebufferIfNeeded(serverURL: activeURL, forceForDataSaverWindow: false)
         }
-        if JamManager.shared.isInJam {
-            JamManager.shared.syncQueue(queue)
+        if JamManager.shared.isInJam && !track.isDeviceLocal {
+            JamManager.shared.syncQueue(queue.filter { !$0.isDeviceLocal })
         }
     }
 
@@ -1691,7 +1717,7 @@ public final class AudioPlayerManager: ObservableObject {
         clearPreloadedItems(keepOfflineOnly: false)
         rearmNextTrackPrebufferAfterQueueMutation()
         if JamManager.shared.isInJam {
-            JamManager.shared.syncQueue(queue)
+            JamManager.shared.syncQueue(queue.filter { !$0.isDeviceLocal })
         }
     }
 
@@ -1707,8 +1733,8 @@ public final class AudioPlayerManager: ObservableObject {
                 prepareNextTrackPrebufferIfNeeded(serverURL: activeURL, forceForDataSaverWindow: false)
             }
         }
-        if JamManager.shared.isInJam {
-            JamManager.shared.syncQueue(queue)
+        if JamManager.shared.isInJam && !track.isDeviceLocal {
+            JamManager.shared.syncQueue(queue.filter { !$0.isDeviceLocal })
         }
     }
 
@@ -1721,7 +1747,7 @@ public final class AudioPlayerManager: ObservableObject {
         clearPreloadedItems(keepOfflineOnly: false)
         rearmNextTrackPrebufferAfterQueueMutation()
         if JamManager.shared.isInJam {
-            JamManager.shared.syncQueue(queue)
+            JamManager.shared.syncQueue(queue.filter { !$0.isDeviceLocal })
         }
     }
 
@@ -1731,14 +1757,14 @@ public final class AudioPlayerManager: ObservableObject {
         clearPreloadedItems(keepOfflineOnly: false)
         rearmNextTrackPrebufferAfterQueueMutation()
         if JamManager.shared.isInJam {
-            JamManager.shared.syncQueue(queue)
+            JamManager.shared.syncQueue(queue.filter { !$0.isDeviceLocal })
         }
     }
 
     public func pruneQueueToDownloadedOnly() {
         clearPreloadedItems(keepOfflineOnly: false)
         let downloader = OfflineDownloadManager.shared
-        let filtered = queue.filter { downloader.isDownloaded(trackId: $0.id) }
+        let filtered = queue.filter { downloader.isDownloaded(trackId: $0.id) || $0.isDeviceLocal }
         if filtered.isEmpty {
             let allOffline = downloader.allDownloadedTracks()
             self.queue = allOffline
@@ -2007,7 +2033,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         let downloader = OfflineDownloadManager.shared
-        let hasOfflineNextInQueue = queue.contains(where: { $0.id != failedTrack.id && downloader.isDownloaded(trackId: $0.id) })
+        let hasOfflineNextInQueue = queue.contains(where: { $0.id != failedTrack.id && localPlaybackFileURL(for: $0.id) != nil })
         if !SessionManager.shared.isOfflineMode || hasOfflineNextInQueue {
             consecutiveFailureSkips += 1
             isAdvancingAfterFailure = true
@@ -2072,7 +2098,7 @@ public final class AudioPlayerManager: ObservableObject {
         isDataSaver: Bool
     ) -> PreloadedPlayerItem? {
         guard !track.isLive, track.id != currentTrack?.id else { return nil }
-        let localURL = OfflineDownloadManager.shared.localAudioFileURL(for: track.id)
+        let localURL = localPlaybackFileURL(for: track.id)
         let isOffline = (localURL != nil)
         let targetQuality = isDataSaver ? "low" : PortNetworkFirewall.shared.effectiveAudioQuality
 
@@ -2131,7 +2157,7 @@ public final class AudioPlayerManager: ObservableObject {
         let nextTrack = queue[nextIdx]
         guard !nextTrack.isLive, nextTrack.id != currentTrack?.id else { return }
 
-        let isOffline = (OfflineDownloadManager.shared.localAudioFileURL(for: nextTrack.id) != nil)
+        let isOffline = (localPlaybackFileURL(for: nextTrack.id) != nil)
         let isDataSaver = PortNetworkFirewall.shared.isDataSaverActive
 
         // Im Data-Saver-Modus nicht beim Songstart vorladen, sondern erst im späten 12s-/30s-Fenster
@@ -2177,7 +2203,7 @@ public final class AudioPlayerManager: ObservableObject {
         let upperBound = min(queue.count, startIdx + lookahead)
         for idx in startIdx..<upperBound {
             let upcoming = queue[idx]
-            if !upcoming.isLive && !prefetchedStreamIds.contains(upcoming.id) {
+            if !upcoming.isLive && !upcoming.isDeviceLocal && !prefetchedStreamIds.contains(upcoming.id) {
                 if prefetchedStreamIds.count > 200 {
                     prefetchedStreamIds.removeAll()
                 }
@@ -2199,7 +2225,7 @@ public final class AudioPlayerManager: ObservableObject {
         for upcoming in tracks {
             let tid = upcoming.id
             if backdropCache.object(forKey: tid as NSString) != nil { continue }
-            if let localCover = OfflineDownloadManager.shared.localCoverFileURL(for: tid) {
+            if let localCover = localPlaybackCoverURL(for: tid) {
                 Task.detached(priority: .utility) {
                     guard let img = UIImage(contentsOfFile: localCover.path),
                           let blurred = Self.makeBlurredBackdrop(from: img) else { return }
@@ -2210,6 +2236,7 @@ public final class AudioPlayerManager: ObservableObject {
                 }
                 continue
             }
+            guard !upcoming.isDeviceLocal else { continue }
             if let remoteURL = resolveCoverURL(upcoming.coverUrl, serverURL: serverURL) {
                 Task.detached(priority: .utility) {
                     guard let img = await PortImageCache.shared.loadImage(for: remoteURL),
@@ -2540,9 +2567,10 @@ public final class AudioPlayerManager: ObservableObject {
 
     private func loadArtwork(from urlString: String?) {
         let targetId = currentTrack?.id
+        let isDeviceLocalTrack = currentTrack?.isDeviceLocal == true
         let cachedBlur = targetId.flatMap { backdropMemoryCache.object(forKey: $0 as NSString) }
-        let localCoverURL = targetId.flatMap { OfflineDownloadManager.shared.localCoverFileURL(for: $0) }
-        let resolvedURL = localCoverURL ?? resolveCoverURL(urlString, serverURL: currentServerURL ?? SessionManager.shared.serverURL ?? "")
+        let localCoverURL = targetId.flatMap { localPlaybackCoverURL(for: $0) }
+        let resolvedURL = localCoverURL ?? (isDeviceLocalTrack ? nil : resolveCoverURL(urlString, serverURL: currentServerURL ?? SessionManager.shared.serverURL ?? ""))
 
         // 0. Synchroner Memory-Hit (kein dunkler Frame-Flash zwischen Songs!)
         if let url = resolvedURL, let memImg = PortImageCache.shared.imageFromMemory(for: url) {
@@ -2591,9 +2619,15 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         // 2. Falls Audiodatei lokal vorliegt, eingebettetes Artwork aus der M4A/MP3-Datei extrahieren
-        if let tid = targetId, OfflineDownloadManager.shared.localAudioFileURL(for: tid) != nil {
+        if let tid = targetId, localPlaybackFileURL(for: tid) != nil {
             Task { [weak self] in
-                if let embedded = await OfflineDownloadManager.shared.extractAndCacheArtwork(for: tid) {
+                let embedded: UIImage?
+                if isDeviceLocalTrack {
+                    embedded = await DeviceAudioManager.shared.extractAndCacheArtwork(for: tid)
+                } else {
+                    embedded = await OfflineDownloadManager.shared.extractAndCacheArtwork(for: tid)
+                }
+                if let embedded {
                     let blurred = await Task.detached(priority: .userInitiated) {
                         Self.makeBlurredBackdrop(from: embedded)
                     }.value

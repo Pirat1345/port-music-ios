@@ -62,6 +62,7 @@ public final class PodcastProgressStore: ObservableObject {
         isCompleted: Bool = false,
         forcePersist: Bool = false
     ) {
+        guard !track.isDeviceLocal else { return }
         let isPodcast = track.id.hasPrefix("pod_")
             || track.album == "Podcast"
             || (track.sourceUrl?.hasPrefix("/api/podcasts/stream") == true)

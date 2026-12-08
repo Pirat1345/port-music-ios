@@ -1,22 +1,28 @@
 import SwiftUI
 
-// MARK: - Local Uploaded Audio Files View (/api/files/audio)
+// MARK: - On-Device Local Audio Files View (Strictly Isolated From Server & Analytics)
 public struct LibraryLocalFilesView: View {
     public let serverURL: String
 
     @ObservedObject private var player = AudioPlayerManager.shared
-    @State private var tracks: [Track] = []
-    @State private var isLoading: Bool = true
+    @ObservedObject private var deviceAudio = DeviceAudioManager.shared
+
     @State private var searchQuery: String = ""
+    @State private var showFileImporter: Bool = false
+    @State private var showClearAllAlert: Bool = false
+    @State private var importBannerText: String? = nil
+    @State private var editingTrack: Track? = nil
+    @State private var deleteCandidateTrack: Track? = nil
 
     public init(serverURL: String) {
         self.serverURL = serverURL
     }
 
     private var filteredTracks: [Track] {
+        let all = deviceAudio.tracks
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return tracks }
-        return tracks.filter {
+        guard !q.isEmpty else { return all }
+        return all.filter {
             $0.title.lowercased().contains(q)
             || $0.artist.lowercased().contains(q)
             || ($0.album?.lowercased().contains(q) ?? false)
@@ -26,11 +32,89 @@ public struct LibraryLocalFilesView: View {
     public var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
+                // Status- & Abgrenzungs-Leiste + Import-Button
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "iphone")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.75))
+                        Text(deviceAudio.count == 0
+                             ? "Nur auf diesem Gerät · Kein Server-Sync"
+                             : "\(deviceAudio.count) \(deviceAudio.count == 1 ? "Titel" : "Titel") · \(deviceAudio.formattedTotalStorage()) · Nur lokal")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(Color.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.07))
+                    .clipShape(Capsule())
+
+                    Spacer()
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showFileImporter = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 12, weight: .bold))
+                            Text("Hinzufügen")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.white)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+
+                if deviceAudio.isImporting {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            .scaleEffect(0.85)
+                        Text("Audiodateien werden importiert...")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(Color.white.opacity(0.80))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else if let banner = importBannerText {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(Color(hex: "#30d158"))
+                        Text(banner)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            importBannerText = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(Color.white.opacity(0.50))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+
+                // Suchleiste
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 14))
                         .foregroundColor(Color.white.opacity(0.40))
-                    TextField("Lokale Dateien durchsuchen...", text: $searchQuery)
+                    TextField("Handy-Musik durchsuchen...", text: $searchQuery)
                         .font(.system(size: 13))
                         .foregroundColor(.white)
                         .autocorrectionDisabled()
@@ -53,7 +137,13 @@ public struct LibraryLocalFilesView: View {
                         Button(action: {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             if let first = filteredTracks.first {
-                                player.play(track: first, from: filteredTracks, serverURL: serverURL)
+                                player.play(
+                                    track: first,
+                                    from: filteredTracks,
+                                    serverURL: serverURL,
+                                    sourceContext: "device_local",
+                                    queueId: "device-local"
+                                )
                             }
                         }) {
                             HStack(spacing: 7) {
@@ -74,7 +164,13 @@ public struct LibraryLocalFilesView: View {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             let shuffled = filteredTracks.shuffled()
                             if let first = shuffled.first {
-                                player.play(track: first, from: shuffled, serverURL: serverURL)
+                                player.play(
+                                    track: first,
+                                    from: shuffled,
+                                    serverURL: serverURL,
+                                    sourceContext: "device_local",
+                                    queueId: "device-local"
+                                )
                             }
                         }) {
                             HStack(spacing: 7) {
@@ -97,26 +193,47 @@ public struct LibraryLocalFilesView: View {
                     }
                 }
 
-                if isLoading && tracks.isEmpty {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 50)
-                } else if filteredTracks.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "folder.badge.questionmark")
-                            .font(.system(size: 38))
+                if filteredTracks.isEmpty {
+                    VStack(spacing: 14) {
+                        Image(systemName: deviceAudio.count == 0 ? "music.note.house.fill" : "magnifyingglass")
+                            .font(.system(size: 40))
                             .foregroundColor(Color.white.opacity(0.30))
-                        Text(tracks.isEmpty ? "Keine hochgeladenen Dateien" : "Keine Treffer")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(0.75))
-                        Text("Eigene MP3/FLAC/M4A-Dateien, die über das Web-Dashboard hochgeladen wurden, erscheinen hier.")
+
+                        Text(deviceAudio.count == 0 ? "Noch keine lokale Handy-Musik" : "Keine Treffer")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.85))
+
+                        Text(deviceAudio.count == 0
+                             ? "Lade MP3-, M4A-, FLAC- oder WAV-Dateien direkt aus der Dateien-App in Port Music. Diese Dateien bleiben strikt auf deinem iPhone – ohne Server-Sync und ohne Hörverlauf."
+                             : "Für \"\(searchQuery)\" wurden keine lokalen Dateien gefunden.")
                             .font(.system(size: 13))
-                            .foregroundColor(Color.white.opacity(0.45))
+                            .foregroundColor(Color.white.opacity(0.50))
                             .multilineTextAlignment(.center)
-                            .padding(.horizontal, 20)
+                            .padding(.horizontal, 16)
+
+                        if deviceAudio.count == 0 {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                showFileImporter = true
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "folder.badge.plus")
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text("Audiodateien vom iPhone laden")
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 12)
+                                .background(Color.white)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .padding(.top, 4)
+                        }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 50)
+                    .padding(.vertical, 44)
                 } else {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(filteredTracks.enumerated()), id: \.element.id) { index, track in
@@ -125,10 +242,18 @@ public struct LibraryLocalFilesView: View {
                                 index: index,
                                 contextQueue: filteredTracks,
                                 serverURL: serverURL,
-                                isLiked: FavoritesManager.shared.isFavorite(trackId: track.id),
+                                isLiked: false,
                                 isDownloaded: false,
                                 showCover: true,
-                                showTrackNumber: false
+                                showTrackNumber: false,
+                                sourceContext: "device_local",
+                                queueId: "device-local",
+                                onEditLocalMetadata: { target in
+                                    editingTrack = target
+                                },
+                                onDeleteLocalTrack: { target in
+                                    deleteCandidateTrack = target
+                                }
                             )
                         }
                     }
@@ -137,21 +262,151 @@ public struct LibraryLocalFilesView: View {
                 Spacer(minLength: 120)
             }
         }
-        .refreshable {
-            await loadFiles()
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showFileImporter = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+
+                if deviceAudio.count > 0 {
+                    Menu {
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label("Audiodateien importieren", systemImage: "folder.badge.plus")
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            showClearAllAlert = true
+                        } label: {
+                            Label("Alle lokalen Dateien löschen", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                }
+            }
         }
-        .task {
-            await loadFiles()
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: DeviceAudioManager.supportedContentTypes,
+            allowsMultipleSelection: true
+        ) { result in
+            handleFileImport(result)
+        }
+        .sheet(item: $editingTrack) { track in
+            DeviceAudioEditMetadataSheet(track: track) { title, artist, album in
+                if let updated = deviceAudio.updateMetadata(trackId: track.id, title: title, artist: artist, album: album) {
+                    player.refreshTrackMetadata(updated)
+                }
+            }
+        }
+        .alert("Lokale Datei löschen?", isPresented: Binding(
+            get: { deleteCandidateTrack != nil },
+            set: { if !$0 { deleteCandidateTrack = nil } }
+        )) {
+            Button("Abbrechen", role: .cancel) { deleteCandidateTrack = nil }
+            Button("Löschen", role: .destructive) {
+                if let target = deleteCandidateTrack {
+                    if player.currentTrack?.id == target.id {
+                        player.pause()
+                    }
+                    deviceAudio.removeTrack(trackId: target.id)
+                }
+                deleteCandidateTrack = nil
+            }
+        } message: {
+            Text("Die importierte Kopie von \"\(deleteCandidateTrack?.title ?? "")\" wird aus Port Music entfernt. Deine Originaldatei in der Dateien-App bleibt unverändert.")
+        }
+        .alert("Alle lokalen Dateien entfernen?", isPresented: $showClearAllAlert) {
+            Button("Abbrechen", role: .cancel) {}
+            Button("Alle löschen", role: .destructive) {
+                if player.currentTrack?.isDeviceLocal == true {
+                    player.pause()
+                }
+                deviceAudio.removeAllTracks()
+            }
+        } message: {
+            Text("Alle \(deviceAudio.count) importierten Audiodateien werden aus Port Music gelöscht. Originale in der Dateien-App bleiben erhalten.")
         }
     }
 
-    private func loadFiles() async {
-        isLoading = true
-        let token = SessionManager.shared.currentToken
-        let items = await MusicService.shared.fetchLocalAudioFiles(serverURL: serverURL, token: token)
-        await MainActor.run {
-            self.tracks = items
-            self.isLoading = false
+    private func handleFileImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            Task {
+                let summary = await deviceAudio.importAudioFiles(from: urls)
+                await MainActor.run {
+                    var parts: [String] = []
+                    if summary.importedCount > 0 {
+                        parts.append("\(summary.importedCount) \(summary.importedCount == 1 ? "Titel" : "Titel") importiert")
+                    }
+                    if summary.duplicateCount > 0 {
+                        parts.append("\(summary.duplicateCount) \(summary.duplicateCount == 1 ? "Duplikat" : "Duplikate") übersprungen")
+                    }
+                    if summary.failedCount > 0 && summary.importedCount == 0 {
+                        parts.append("\(summary.failedCount) fehlgeschlagen")
+                    }
+                    if !parts.isEmpty {
+                        importBannerText = parts.joined(separator: " · ")
+                    }
+                }
+            }
+        case .failure:
+            break
+        }
+    }
+}
+
+private struct DeviceAudioEditMetadataSheet: View {
+    let track: Track
+    let onSave: (String, String, String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var artist: String
+    @State private var album: String
+
+    init(track: Track, onSave: @escaping (String, String, String?) -> Void) {
+        self.track = track
+        self.onSave = onSave
+        self._title = State(initialValue: track.title)
+        self._artist = State(initialValue: track.artist)
+        self._album = State(initialValue: track.album ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(header: Text("Metadaten (nur lokal)")) {
+                    TextField("Titel", text: $title)
+                    TextField("Interpret", text: $artist)
+                    TextField("Album (optional)", text: $album)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle("Titel bearbeiten")
+            .navigationBarTitleDisplayMode(.inline)
+            .preferredColorScheme(.dark)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Sichern") {
+                        onSave(title, artist, album.isEmpty ? nil : album)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
         }
     }
 }

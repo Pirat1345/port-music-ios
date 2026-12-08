@@ -123,6 +123,7 @@ public struct LibraryCategoryDetailView: View {
         case "songs", "Songs", "Titel": return "songs"
         case "downloaded", "Downloads", "Heruntergeladen": return "downloaded"
         case "local-files", "Lokale Dateien", "Local Files": return "local-files"
+        case "server-files", "Server-Dateien", "Server Files": return "server-files"
         case "history", "recently-played", "Verlauf", "Zuletzt gehört": return "history"
         default: return category.lowercased()
         }
@@ -138,6 +139,7 @@ public struct LibraryCategoryDetailView: View {
         case "songs": return "Songs"
         case "downloaded": return "Heruntergeladen"
         case "local-files": return "Lokale Dateien"
+        case "server-files": return "Server-Dateien"
         case "history": return "Zuletzt gehört"
         default: return category
         }
@@ -313,6 +315,12 @@ public struct LibraryCategoryDetailView: View {
                 .background(Color.black.ignoresSafeArea())
         } else if normalizedCategory == "local-files" {
             LibraryLocalFilesView(serverURL: serverURL)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.ignoresSafeArea())
+        } else if normalizedCategory == "server-files" {
+            LibraryServerAudioFilesView(serverURL: serverURL)
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
