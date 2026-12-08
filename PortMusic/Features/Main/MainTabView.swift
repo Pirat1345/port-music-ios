@@ -634,7 +634,7 @@ public struct MainTabView: View {
         let detachedTab: LiquidTabID? = hasDetached ? tabs.last : nil
 
         let bubbleSide: CGFloat = measuredTabBarMetrics.platterHeight > 44
-            ? min(60, max(50, measuredTabBarMetrics.platterHeight))
+            ? min(68, max(48, measuredTabBarMetrics.platterHeight))
             : (isPhoneLandscape ? 50 : 58)
         let bubbleBottomFromScreen: CGFloat = measuredTabBarMetrics.bottomFromBottom > 8
             ? measuredTabBarMetrics.bottomFromBottom
@@ -657,7 +657,7 @@ public struct MainTabView: View {
         let resolvedBarWidth = min(maxBarWidth, max(132, desiredBarWidth))
         let nativeBarHostHeight = max(isPhoneLandscape ? 56 : 64, safeBottom + (isPhoneLandscape ? 46 : 52))
 
-        HStack(spacing: -8) {
+        HStack(alignment: .bottom, spacing: -8) {
             PortNativeCompactTabBarHost(
                 tabs: pillTabs,
                 activeTab: activeLiquidTab,
@@ -1526,6 +1526,7 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
             }
             tabBar.setItems(items, animated: false)
             setNeedsLayout()
+            scheduleMeasurePlatter()
         }
 
         if let items = tabBar.items {
@@ -1537,6 +1538,11 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
                 tabBar.selectedItem = nil
             }
         }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        scheduleMeasurePlatter()
     }
 
     override func layoutSubviews() {
@@ -1555,6 +1561,16 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
         }
         tabBar.layoutIfNeeded()
         measurePlatter()
+        scheduleMeasurePlatter()
+    }
+
+    private func scheduleMeasurePlatter() {
+        DispatchQueue.main.async { [weak self] in
+            self?.measurePlatter()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.measurePlatter()
+        }
     }
 
     private func measurePlatter() {
