@@ -294,7 +294,7 @@ public struct PodcastDetailView: View {
     private func episodesSection(detail: PodcastFeedDetail) -> some View {
         let allEpisodes = detail.episodes
         let allTracks = buildEpisodeTracks(episodes: allEpisodes, detail: detail)
-        let trackMap = Dictionary(uniqueKeysWithValues: zip(allEpisodes.map(\.id), allTracks))
+        let trackMap = Dictionary(zip(allEpisodes.map(\.id), allTracks), uniquingKeysWith: { first, _ in first })
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {

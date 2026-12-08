@@ -692,7 +692,6 @@ public struct DesktopLiquidPlayerBar: View {
                                             let next = Float(max(0, min(1, val.location.x / w)))
                                             volume = next
                                             volumeManager.setVolume(next)
-                                            player.setVolume(next)
                                         }
                                 )
                             }

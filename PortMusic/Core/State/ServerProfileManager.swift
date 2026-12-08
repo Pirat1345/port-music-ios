@@ -136,6 +136,7 @@ public final class ServerProfileManager: ObservableObject {
             timeoutRequest: 6.0,
             timeoutResource: 6.0
         )
+        defer { session.finishTasksAndInvalidate() }
 
         let startTime = CFAbsoluteTimeGetCurrent()
         do {

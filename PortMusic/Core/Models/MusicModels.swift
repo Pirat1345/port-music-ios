@@ -1466,7 +1466,7 @@ public struct DiscoveryPlaylistDetailData: Codable, Identifiable, Equatable {
     }
 
     public static func == (lhs: DiscoveryPlaylistDetailData, rhs: DiscoveryPlaylistDetailData) -> Bool {
-        lhs.id == rhs.id
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.cover == rhs.cover && lhs.tracks == rhs.tracks
     }
 }
 

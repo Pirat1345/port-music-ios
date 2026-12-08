@@ -402,6 +402,7 @@ public final class JamAudioEngine {
         var req = URLRequest(url: url)
         req.timeoutInterval = 4.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.allowsCellularAccess = PortNetworkFirewall.shared.allowsCellularTraffic
         req.setValue("PortMusic-iOS", forHTTPHeaderField: "User-Agent")
         req.setValue("iPhone", forHTTPHeaderField: "X-Device-Model")
         if PortOriginSecurity.isSameServerOrigin(url, serverURL: serverURL),
@@ -414,12 +415,17 @@ public final class JamAudioEngine {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 3.0
         config.timeoutIntervalForResource = 5.0
-        config.allowsCellularAccess = PortNetworkFirewall.shared.allowsCellularTraffic
         PortNetworkFirewall.applyPolicy(to: config)
         let session = URLSession(configuration: config)
 
+        guard myGen == self.loadGeneration else {
+            session.invalidateAndCancel()
+            return nil
+        }
+
         return try await withCheckedThrowingContinuation { [weak self] continuation in
             let task = session.downloadTask(with: req) { [weak self] tempURL, response, error in
+                defer { session.finishTasksAndInvalidate() }
                 if let error = error {
                     continuation.resume(throwing: error)
                     return
@@ -452,15 +458,8 @@ public final class JamAudioEngine {
                     }
                 }
             }
-            Task { @MainActor [weak self] in
-                guard let self = self, myGen == self.loadGeneration else {
-                    task.cancel()
-                    continuation.resume(returning: nil)
-                    return
-                }
-                self.activeDownloadTask = task
-                task.resume()
-            }
+            self?.activeDownloadTask = task
+            task.resume()
         }
     }
 

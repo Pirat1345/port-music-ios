@@ -26,6 +26,7 @@ public final class ServerPingService {
             timeoutRequest: 4.0,
             timeoutResource: 5.0
         )
+        defer { session.finishTasksAndInvalidate() }
 
         let candidates = [
             baseURL.appendingPathComponent("api/health"),

@@ -11,7 +11,7 @@ public final class PortImageCache {
     private let diskCacheURL: URL
 
     private let lock = NSLock()
-    private var inFlightTasks: [String: Task<UIImage?, Never>] = [:]
+    private var inFlightTasks: [String: (id: UUID, task: Task<UIImage?, Never>)] = [:]
     private let imageSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8.0
@@ -61,22 +61,29 @@ public final class PortImageCache {
         }
 
         // 2. In-Flight Request Deduplication
+        var createdTaskId: UUID? = nil
         let existingTask: Task<UIImage?, Never>? = lock.withLock {
-            if let task = inFlightTasks[urlString] {
-                return task
+            if let entry = inFlightTasks[urlString] {
+                return entry.task
             }
+            let newId = UUID()
+            createdTaskId = newId
             let task = Task<UIImage?, Never> { [weak self] () -> UIImage? in
                 guard let self = self else { return nil }
                 return await self.fetchAndDecode(url: url)
             }
-            inFlightTasks[urlString] = task
+            inFlightTasks[urlString] = (id: newId, task: task)
             return task
         }
 
         let result = await existingTask?.value
 
-        lock.withLock {
-            _ = inFlightTasks.removeValue(forKey: urlString)
+        if let tid = createdTaskId {
+            lock.withLock {
+                if inFlightTasks[urlString]?.id == tid {
+                    _ = inFlightTasks.removeValue(forKey: urlString)
+                }
+            }
         }
 
         return result
@@ -226,6 +233,12 @@ public final class PortImageCache {
 
     // MARK: - Cache Maintenance & Management
     public func clearAllCache() {
+        lock.withLock {
+            for (_, entry) in inFlightTasks {
+                entry.task.cancel()
+            }
+            inFlightTasks.removeAll()
+        }
         memoryCache.removeAllObjects()
         diskQueue.sync {
             try? fileManager.removeItem(at: diskCacheURL)

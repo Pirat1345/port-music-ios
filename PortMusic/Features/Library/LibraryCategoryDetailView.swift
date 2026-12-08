@@ -1690,7 +1690,7 @@ public struct LibraryCategoryDetailView: View {
             async let plsTask = MusicService.shared.fetchPlaylists(serverURL: serverURL, token: token)
             async let colTask = MusicService.shared.fetchLibraryCollections(serverURL: serverURL, token: token)
             let (userPls, collections) = await (plsTask, colTask)
-            let stateById = Dictionary(uniqueKeysWithValues: collections.playlists.map { ($0.id, $0) })
+            let stateById = Dictionary(collections.playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let rawMerged: [DiscoveryPlaylist]
             if userPls.isEmpty {
                 rawMerged = collections.playlists

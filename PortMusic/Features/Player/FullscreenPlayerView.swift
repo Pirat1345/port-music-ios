@@ -1005,7 +1005,7 @@ public struct FullscreenPlayerView: View {
     private func upcomingQueueRow(item: Track, realIndex: Int) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            player.play(track: item, from: player.queue, serverURL: serverURL)
+            player.playQueueItem(at: realIndex, serverURL: serverURL)
         } label: {
             HStack(spacing: 12) {
                 ZStack {
@@ -1593,7 +1593,6 @@ public struct FullscreenPlayerView: View {
                             let pct = Float(max(0.0, min(1.0, val.location.x / vWidth)))
                             volume = pct
                             volumeManager.setVolume(pct)
-                            player.setVolume(pct)
                         }
                         .onEnded { _ in
                             isAdjustingVolume = false
@@ -1683,7 +1682,7 @@ public struct FullscreenPlayerView: View {
                             let isCurrent = (index == player.queueIndex)
                             Button(action: {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                player.play(track: item, from: player.queue, serverURL: serverURL)
+                                player.playQueueItem(at: index, serverURL: serverURL)
                             }) {
                                 HStack(spacing: compact ? 10 : 12) {
                                     ZStack {
@@ -2444,7 +2443,7 @@ public struct QueueSheetView: View {
 
         Button(action: {
             guard !isUnavailableOffline else { return }
-            player.play(track: item, from: player.queue)
+            player.playQueueItem(at: index, serverURL: serverURL)
         }) {
             HStack(spacing: 12) {
                 Text("\(index + 1)")

@@ -134,8 +134,10 @@ public final class FavoritesManager: ObservableObject {
                 token: token
             )
             if ok {
-                pendingMutations.removeValue(forKey: mut.track.id)
-                persistState()
+                if let current = pendingMutations[mut.track.id], current.timestamp == mut.timestamp {
+                    pendingMutations.removeValue(forKey: mut.track.id)
+                    persistState()
+                }
             } else {
                 // Bei weiter bestehendem Verbindungsfehler Abgleich verschieben
                 break

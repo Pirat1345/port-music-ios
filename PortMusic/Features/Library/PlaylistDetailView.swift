@@ -597,7 +597,7 @@ public struct PlaylistDetailView: View {
         let offlineTracks = OfflineDownloadManager.shared.downloadedTracks(forPlaylistId: playlistId)
         let cachedCollections = await MusicService.shared.cachedLibraryCollections()
         let cachedPlaylistTracks = cachedCollections.playlistTracksMap[playlistId] ?? []
-        let offlineById = Dictionary(uniqueKeysWithValues: offlineTracks.map { ($0.id, $0) })
+        let offlineById = Dictionary(offlineTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         let mergedCachedTracks: [Track]
         if !cachedPlaylistTracks.isEmpty {
@@ -659,7 +659,7 @@ public struct PlaylistDetailView: View {
                     self.tracks = netTracks
                 }
                 self.isLoading = false
-                if OfflineDownloadManager.shared.isPlaylistMarkedForOffline(playlistId) {
+                if !netTracks.isEmpty && OfflineDownloadManager.shared.isPlaylistMarkedForOffline(playlistId) {
                     OfflineDownloadManager.shared.syncPlaylistIfMarked(
                         playlistId: playlistId,
                         name: detail.title,
@@ -684,7 +684,7 @@ public struct PlaylistDetailView: View {
                     self.tracks = netTracks
                 }
                 self.isLoading = false
-                if OfflineDownloadManager.shared.isPlaylistMarkedForOffline(playlistId) {
+                if !netTracks.isEmpty && OfflineDownloadManager.shared.isPlaylistMarkedForOffline(playlistId) {
                     OfflineDownloadManager.shared.syncPlaylistIfMarked(
                         playlistId: playlistId,
                         name: found.title,
@@ -711,7 +711,6 @@ public struct PlaylistDetailView: View {
         withAnimation(.easeInOut(duration: 0.2)) {
             tracks.removeAll { $0.id == track.id }
         }
-        OfflineDownloadManager.shared.unlinkTrackFromPlaylist(trackId: track.id, playlistId: playlistId)
 
         let token = SessionManager.shared.currentToken
         Task {
@@ -721,8 +720,10 @@ public struct PlaylistDetailView: View {
                 serverURL: serverURL,
                 token: token
             )
-            if !ok {
-                await MainActor.run {
+            await MainActor.run {
+                if ok {
+                    OfflineDownloadManager.shared.unlinkTrackFromPlaylist(trackId: track.id, playlistId: playlistId)
+                } else {
                     self.tracks = snapshot
                 }
             }

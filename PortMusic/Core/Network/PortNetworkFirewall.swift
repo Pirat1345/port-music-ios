@@ -88,11 +88,9 @@ public final class PortNetworkFirewall: @unchecked Sendable {
         }
         config.protocolClasses = classes
         config.waitsForConnectivity = false
-        if isDownload {
-            config.allowsCellularAccess = shared.allowsDownloadsCellular
-        } else {
-            config.allowsCellularAccess = shared.allowsCellularTraffic
-        }
+        // Mobilfunk-Erlaubnis nicht dauerhaft auf Session-Konfiguration einfrieren,
+        // da PortOfflineFirewallProtocol und per-Request `allowsCellularAccess` dynamisch greifen.
+        config.allowsCellularAccess = true
     }
 
     private func withLock<T>(_ body: () -> T) -> T {

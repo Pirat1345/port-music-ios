@@ -87,6 +87,7 @@ public final class OfflineDownloadManager: ObservableObject {
     private var records: [String: OfflineTrackRecord] = [:]
     private var playlistMetas: [String: OfflinePlaylistMeta] = [:]
     private var playlistDownloadTasks: [String: Task<Void, Never>] = [:]
+    private var playlistDownloadTokens: [String: UUID] = [:]
     private static let singleManualMarker = "_single_"
     private let manifestFileName = "offline_manifest.json"
     private let playlistsMetaFileName = "offline_playlists.json"
@@ -111,6 +112,7 @@ public final class OfflineDownloadManager: ObservableObject {
             task.cancel()
         }
         playlistDownloadTasks.removeAll()
+        playlistDownloadTokens.removeAll()
         downloadingPlaylistIds.removeAll()
         downloadingTrackIds.removeAll()
         downloadProgressMap.removeAll()
@@ -300,6 +302,7 @@ public final class OfflineDownloadManager: ObservableObject {
     public func cancelPlaylistDownload(_ playlistId: String) {
         playlistDownloadTasks[playlistId]?.cancel()
         playlistDownloadTasks.removeValue(forKey: playlistId)
+        playlistDownloadTokens.removeValue(forKey: playlistId)
         downloadingPlaylistIds.remove(playlistId)
     }
 
@@ -363,7 +366,8 @@ public final class OfflineDownloadManager: ObservableObject {
                 localLyricsFileName: fileName,
                 sizeBytes: record.sizeBytes,
                 downloadedAt: record.downloadedAt,
-                playlistIds: record.playlistIds
+                playlistIds: record.playlistIds,
+                audioQuality: record.audioQuality
             )
             records[trackId] = record
             saveManifest()
@@ -390,7 +394,7 @@ public final class OfflineDownloadManager: ObservableObject {
 
         let order = playlistMetas[playlistId]?.orderedTrackIds ?? []
         if !order.isEmpty {
-            let byId = Dictionary(uniqueKeysWithValues: linked.map { ($0.track.id, $0) })
+            let byId = Dictionary(linked.map { ($0.track.id, $0) }, uniquingKeysWith: { first, _ in first })
             var ordered: [Track] = []
             var seen = Set<String>()
             for tid in order {
@@ -475,7 +479,7 @@ public final class OfflineDownloadManager: ObservableObject {
         let filteredBase = baseList.filter { !isSystemLikedEntry($0) }
         let offline = allDownloadedPlaylists(includeLikedSongs: false).filter { !isSystemLikedEntry($0) }
         guard !offline.isEmpty else { return filteredBase }
-        let offlineById = Dictionary(uniqueKeysWithValues: offline.map { ($0.id, $0) })
+        let offlineById = Dictionary(offline.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var merged: [DiscoveryPlaylist] = []
         var seen = Set<String>()
@@ -787,12 +791,17 @@ public final class OfflineDownloadManager: ObservableObject {
 
         playlistDownloadTasks[playlistId]?.cancel()
         downloadingPlaylistIds.insert(playlistId)
+        let runToken = UUID()
+        playlistDownloadTokens[playlistId] = runToken
 
         let task = Task { [weak self] in
             guard let self = self else { return }
             defer {
-                self.downloadingPlaylistIds.remove(playlistId)
-                self.playlistDownloadTasks.removeValue(forKey: playlistId)
+                if self.playlistDownloadTokens[playlistId] == runToken {
+                    self.downloadingPlaylistIds.remove(playlistId)
+                    self.playlistDownloadTasks.removeValue(forKey: playlistId)
+                    self.playlistDownloadTokens.removeValue(forKey: playlistId)
+                }
             }
             for track in missing {
                 if Task.isCancelled || !SessionManager.shared.allowsDownloads {
@@ -878,7 +887,7 @@ public final class OfflineDownloadManager: ObservableObject {
         let stateById: [String: DiscoveryPlaylistDetailData]
         if needsNonFavoritesState {
             let (statePlaylists, _) = await MusicService.shared.fetchUserState(serverURL: base, token: token)
-            stateById = Dictionary(uniqueKeysWithValues: statePlaylists.map { ($0.id, $0) })
+            stateById = Dictionary(statePlaylists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         } else {
             stateById = [:]
         }
@@ -908,34 +917,40 @@ public final class OfflineDownloadManager: ObservableObject {
 
             if let userPl = stateById[meta.id] {
                 let latestTracks = userPl.tracks.map { $0.toTrack() }
-                syncPlaylistIfMarked(
-                    playlistId: meta.id,
-                    name: userPl.title,
-                    coverUrl: userPl.cover,
-                    latestTracks: latestTracks,
-                    serverURL: base,
-                    token: token
-                )
+                if !latestTracks.isEmpty {
+                    syncPlaylistIfMarked(
+                        playlistId: meta.id,
+                        name: userPl.title,
+                        coverUrl: userPl.cover,
+                        latestTracks: latestTracks,
+                        serverURL: base,
+                        token: token
+                    )
+                }
             } else if let discPl = await MusicService.shared.fetchDiscoveryPlaylist(id: meta.id, serverURL: base, token: token) {
                 let latestTracks = discPl.tracks.map { $0.toTrack() }
-                syncPlaylistIfMarked(
-                    playlistId: meta.id,
-                    name: discPl.title,
-                    coverUrl: discPl.cover,
-                    latestTracks: latestTracks,
-                    serverURL: base,
-                    token: token
-                )
+                if !latestTracks.isEmpty {
+                    syncPlaylistIfMarked(
+                        playlistId: meta.id,
+                        name: discPl.title,
+                        coverUrl: discPl.cover,
+                        latestTracks: latestTracks,
+                        serverURL: base,
+                        token: token
+                    )
+                }
             } else if let album = await MusicService.shared.fetchAlbum(id: meta.id, serverURL: base, token: token) {
                 let latestTracks = album.tracks.map { $0.toTrack(fallbackCover: album.cover, fallbackAlbum: album.title) }
-                syncPlaylistIfMarked(
-                    playlistId: meta.id,
-                    name: album.title,
-                    coverUrl: album.cover,
-                    latestTracks: latestTracks,
-                    serverURL: base,
-                    token: token
-                )
+                if !latestTracks.isEmpty {
+                    syncPlaylistIfMarked(
+                        playlistId: meta.id,
+                        name: album.title,
+                        coverUrl: album.cover,
+                        latestTracks: latestTracks,
+                        serverURL: base,
+                        token: token
+                    )
+                }
             }
         }
     }
@@ -963,7 +978,7 @@ public final class OfflineDownloadManager: ObservableObject {
                 return coverFileName
             }
 
-            if let img = await downloadValidatedImage(from: cUrl, token: token),
+            if let img = await downloadValidatedImage(from: cUrl, serverURL: serverURL, token: token),
                let jpeg = img.jpegData(compressionQuality: 0.90) {
                 try? jpeg.write(to: coverTargetURL, options: .atomic)
                 PortImageCache.shared.storeImage(img, for: cUrl)
@@ -986,7 +1001,7 @@ public final class OfflineDownloadManager: ObservableObject {
            let searchRes = await MusicService.shared.fetchDiscoverySearch(query: searchQuery, serverURL: serverURL, token: token),
            let matchedCover = searchRes.tracks?.first?.cover, !matchedCover.isEmpty,
            let mUrl = resolveCoverURL(matchedCover, serverURL: serverURL),
-           let img = await downloadValidatedImage(from: mUrl, token: token),
+           let img = await downloadValidatedImage(from: mUrl, serverURL: serverURL, token: token),
            let jpeg = img.jpegData(compressionQuality: 0.90) {
             try? jpeg.write(to: coverTargetURL, options: .atomic)
             PortImageCache.shared.storeImage(img, for: coverTargetURL)
@@ -996,12 +1011,13 @@ public final class OfflineDownloadManager: ObservableObject {
         return nil
     }
 
-    private func downloadValidatedImage(from url: URL, token: String?) async -> UIImage? {
+    private func downloadValidatedImage(from url: URL, serverURL: String, token: String?) async -> UIImage? {
         var req = URLRequest(url: url)
         req.timeoutInterval = 12.0
+        req.allowsCellularAccess = PortNetworkFirewall.shared.allowsDownloadsCellular
         req.setValue("PortMusic-iOS", forHTTPHeaderField: "User-Agent")
-        let serverBase = SessionManager.shared.serverURL
-        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: serverBase)
+        let serverBase = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &req, token: token, serverURL: serverBase.isEmpty ? SessionManager.shared.serverURL : serverBase)
         guard let (data, resp) = try? await downloadSession.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
@@ -1021,11 +1037,7 @@ public final class OfflineDownloadManager: ObservableObject {
               var record = records[trackId] else {
             return nil
         }
-        let safeId = trackId
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: ":", with: "_")
-            .replacingOccurrences(of: "?", with: "_")
-            .replacingOccurrences(of: "&", with: "_")
+        let safeId = safeTrackId(for: trackId)
         let coverName = "\(safeId).jpg"
         let coverURL = coversDirectoryURL.appendingPathComponent(coverName)
         try? jpeg.write(to: coverURL, options: .atomic)
@@ -1037,7 +1049,8 @@ public final class OfflineDownloadManager: ObservableObject {
             localLyricsFileName: record.localLyricsFileName,
             sizeBytes: record.sizeBytes,
             downloadedAt: record.downloadedAt,
-            playlistIds: record.playlistIds
+            playlistIds: record.playlistIds,
+            audioQuality: record.audioQuality
         )
         records[trackId] = record
         saveManifest()
@@ -1076,7 +1089,8 @@ public final class OfflineDownloadManager: ObservableObject {
                 localLyricsFileName: record.localLyricsFileName,
                 sizeBytes: record.sizeBytes,
                 downloadedAt: record.downloadedAt,
-                playlistIds: record.playlistIds
+                playlistIds: record.playlistIds,
+                audioQuality: record.audioQuality
             )
             records[trackId] = record
             saveManifest()
@@ -1139,7 +1153,8 @@ public final class OfflineDownloadManager: ObservableObject {
                     localLyricsFileName: lrcName,
                     sizeBytes: latestRecord.sizeBytes,
                     downloadedAt: latestRecord.downloadedAt,
-                    playlistIds: latestRecord.playlistIds
+                    playlistIds: latestRecord.playlistIds,
+                    audioQuality: latestRecord.audioQuality
                 )
                 saveManifest()
             }
@@ -1290,6 +1305,11 @@ public final class OfflineDownloadManager: ObservableObject {
         downloadedTrackIds.removeAll()
         downloadingTrackIds.removeAll()
         downloadProgressMap.removeAll()
+
+        let ud = UserDefaults.standard
+        for key in ud.dictionaryRepresentation().keys where key.hasPrefix("port_playlist_downloaded_") {
+            ud.removeObject(forKey: key)
+        }
     }
 }
 

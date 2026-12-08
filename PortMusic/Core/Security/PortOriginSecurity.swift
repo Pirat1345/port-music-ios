@@ -47,7 +47,7 @@ public enum PortOriginSecurity {
             if a == 100 && (64...127).contains(b) { return true }
             return false
         }
-        if host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("fe80:") {
+        if host.contains(":") && (host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("fe80:")) {
             return true
         }
         return false

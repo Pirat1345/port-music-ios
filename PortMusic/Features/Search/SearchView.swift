@@ -27,6 +27,7 @@ public struct SearchView: View {
     @Namespace private var searchScopeNamespace
     @State private var searchTask: Task<Void, Never>? = nil
     @State private var autoSaveTask: Task<Void, Never>? = nil
+    @State private var searchGeneration: Int = 0
 
     @State private var isSearching: Bool = false
     @State private var searchResponse: DiscoverySearchResponse? = nil
@@ -131,6 +132,8 @@ public struct SearchView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         searchTask?.cancel()
         autoSaveTask?.cancel()
+        searchGeneration &+= 1
+        isSearching = false
         isSearchFieldFocused = false
         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
             isSearchActive = false
@@ -392,6 +395,10 @@ public struct SearchView: View {
 
                     if !searchQuery.isEmpty {
                         Button(action: {
+                            searchTask?.cancel()
+                            autoSaveTask?.cancel()
+                            searchGeneration &+= 1
+                            isSearching = false
                             searchQuery = ""
                             searchResponse = nil
                             fallbackTracks = []
@@ -1209,6 +1216,8 @@ public struct SearchView: View {
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            searchGeneration &+= 1
+            isSearching = false
             searchResponse = nil
             fallbackTracks = []
             hasSearched = false
@@ -1252,24 +1261,29 @@ public struct SearchView: View {
 
         if searchScope == "Bibliothek" {
             hasSearched = true
-            Task {
+            searchTask = Task {
                 await saveRecentSearch(trimmed)
+                guard !Task.isCancelled else { return }
                 await ensureLibrarySearchIndexLoaded()
             }
             return
         }
 
-        Task {
+        searchTask = Task {
             await executeSearch(query: trimmed, saveHistory: true)
         }
     }
 
     private func executeSearch(query: String, saveHistory: Bool) async {
+        searchGeneration &+= 1
+        let myGen = searchGeneration
         isSearching = true
         hasSearched = true
 
         if saveHistory {
-            await saveRecentSearch(query)
+            Task {
+                await saveRecentSearch(query)
+            }
         }
 
         let token = SessionManager.shared.currentToken
@@ -1279,6 +1293,12 @@ public struct SearchView: View {
         let (disc, fb) = await (discoveryResult, fallbackResult)
 
         await MainActor.run {
+            let currentTrimmed = self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !Task.isCancelled,
+                  self.searchGeneration == myGen,
+                  currentTrimmed == query else {
+                return
+            }
             self.searchResponse = disc
             self.fallbackTracks = fb
             self.isSearching = false

@@ -295,7 +295,9 @@ public struct PodcastsDiscoverView: View {
                         scheduleSearchOrResolve(newVal)
                     }
                     .onSubmit {
-                        Task { await performSearchOrResolve(searchQuery) }
+                        searchDebounceTask?.cancel()
+                        let submitted = searchQuery
+                        searchDebounceTask = Task { await performSearchOrResolve(submitted) }
                     }
 
                 if isSearching || isResolvingLink {
@@ -304,6 +306,8 @@ public struct PodcastsDiscoverView: View {
                         .scaleEffect(0.8)
                 } else if !searchQuery.isEmpty {
                     Button(action: {
+                        searchDebounceTask?.cancel()
+                        isSearching = false
                         searchQuery = ""
                         searchResults = nil
                     }) {
@@ -826,6 +830,11 @@ public struct PodcastsDiscoverView: View {
         await MainActor.run { self.isSearching = true }
         let res = await MusicService.shared.searchPodcasts(query: trimmed, serverURL: serverURL, token: token)
         await MainActor.run {
+            let currentTrimmed = self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !Task.isCancelled, currentTrimmed == trimmed else {
+                self.isSearching = false
+                return
+            }
             self.searchResults = res
             self.isSearching = false
         }

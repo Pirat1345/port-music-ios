@@ -307,6 +307,9 @@ public struct ArtistDetailView: View {
             localFallbackTracks = computeLocalArtistTracks()
             if artistData == nil, let cached = MusicService.shared.cachedArtist(name: artistName) {
                 artistData = cached
+                allFetchedTracks = cached.topTracks
+            } else {
+                allFetchedTracks = []
             }
             await loadArtistData()
         }
@@ -1372,6 +1375,7 @@ public struct ArtistDetailView: View {
         if sessionManager.isOfflineMode {
             if let cached = MusicService.shared.cachedArtist(name: artistName) {
                 self.artistData = cached
+                self.allFetchedTracks = cached.topTracks
             }
             if artistData == nil && localFallbackTracks.isEmpty {
                 self.errorMessage = "Keine Internetverbindung und keine gespeicherten Songs von \"\(artistName)\" vorhanden."

@@ -336,12 +336,22 @@ public final class SessionManager: ObservableObject {
 
         do {
             let profile = try await performCoalescedCheckAuth(serverURL: storedURL, token: token, timeout: 3.5)
+            guard !Task.isCancelled,
+                  self.serverURL == storedURL,
+                  self.currentToken == token else {
+                return
+            }
             self.currentUser = profile
             self.isAuthenticated = true
             self.isOfflineMode = false
             cacheUserProfile(profile)
             await handleOnlineSyncAfterReconnect(serverURL: storedURL, token: token)
         } catch let error as AuthError {
+            guard !Task.isCancelled,
+                  self.serverURL == storedURL,
+                  self.currentToken == token else {
+                return
+            }
             switch error {
             case .unauthorized, .sessionExpired, .invalidCredentials:
                 // Nur abmelden, wenn der Server explizit 401/ungueltig geantwortet hat
@@ -357,6 +367,11 @@ public final class SessionManager: ObservableObject {
                 self.isAuthenticated = true
             }
         } catch {
+            guard !Task.isCancelled,
+                  self.serverURL == storedURL,
+                  self.currentToken == token else {
+                return
+            }
             // Transportfehler -> Konto behalten, Offline-Modus aktivieren
             self.isOfflineMode = true
             self.isAuthenticated = true
@@ -379,6 +394,12 @@ public final class SessionManager: ObservableObject {
 
         do {
             let profile = try await performCoalescedCheckAuth(serverURL: storedURL, token: token, timeout: 4.0)
+            guard !Task.isCancelled,
+                  self.isAuthenticated,
+                  self.serverURL == storedURL,
+                  self.currentToken == token else {
+                return false
+            }
             guard allowsOnlineRequests else {
                 self.isOfflineMode = true
                 return false
@@ -389,11 +410,18 @@ public final class SessionManager: ObservableObject {
             self.isOfflineMode = false
             cacheUserProfile(profile)
             await handleOnlineSyncAfterReconnect(serverURL: storedURL, token: token)
+            guard !Task.isCancelled, self.isAuthenticated else { return false }
             if wasOffline {
                 NotificationCenter.default.post(name: .portMusicDidReconnect, object: nil)
             }
             return true
         } catch let error as AuthError {
+            guard !Task.isCancelled,
+                  self.isAuthenticated,
+                  self.serverURL == storedURL,
+                  self.currentToken == token else {
+                return false
+            }
             switch error {
             case .unauthorized, .sessionExpired, .invalidCredentials:
                 logout()
@@ -403,6 +431,12 @@ public final class SessionManager: ObservableObject {
                 return false
             }
         } catch {
+            guard !Task.isCancelled,
+                  self.isAuthenticated,
+                  self.serverURL == storedURL,
+                  self.currentToken == token else {
+                return false
+            }
             self.isOfflineMode = true
             return false
         }
@@ -501,14 +535,15 @@ public final class SessionManager: ObservableObject {
     // MARK: - Anmeldung & Abmeldung
 
     public func clearAllLocalUserData() {
+        AudioPlayerManager.shared.clearResumeAndPlayerForLogout()
+        JamManager.shared.leaveJam()
         OfflineDownloadManager.shared.removeAllDownloads()
         FavoritesManager.shared.resetAll()
         MusicService.shared.resetLocalListeningStats()
         MusicService.shared.clearAllCaches()
-        AudioPlayerManager.shared.clearResumeAndPlayerForLogout()
         PodcastProgressStore.shared.resetAll()
         PortImageCache.shared.clearAllCache()
-        JamManager.shared.leaveJam()
+        clearCachedUserProfile()
 
         let ud = UserDefaults.standard
         for key in ud.dictionaryRepresentation().keys {

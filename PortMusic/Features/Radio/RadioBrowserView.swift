@@ -1180,20 +1180,22 @@ public struct RadioBrowserView: View {
 
         let token = SessionManager.shared.currentToken
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetTag = selectedTag
+        let targetCountry = selectedCountry
         let fetched: [RadioBrowserStation]
         if !q.isEmpty {
             fetched = await MusicService.shared.searchRadioStations(
                 query: q,
-                country: selectedCountry,
+                country: targetCountry,
                 limit: batchSize,
                 offset: offset,
                 serverURL: serverURL,
                 token: token
             )
-        } else if let tag = selectedTag {
+        } else if let tag = targetTag {
             fetched = await MusicService.shared.fetchRadioStationsByTag(
                 tag: tag,
-                country: selectedCountry,
+                country: targetCountry,
                 limit: batchSize,
                 offset: offset,
                 serverURL: serverURL,
@@ -1201,7 +1203,7 @@ public struct RadioBrowserView: View {
             )
         } else {
             fetched = await MusicService.shared.fetchTopRadioStations(
-                country: selectedCountry,
+                country: targetCountry,
                 limit: batchSize,
                 offset: offset,
                 serverURL: serverURL,
@@ -1210,6 +1212,17 @@ public struct RadioBrowserView: View {
         }
 
         await MainActor.run {
+            let currentQ = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !Task.isCancelled,
+                  self.isDirectoryActive,
+                  !self.showFavoritesOnly,
+                  currentQ == q,
+                  self.selectedTag == targetTag,
+                  self.selectedCountry == targetCountry else {
+                self.isLoadingDirectory = false
+                self.isLoadingMore = false
+                return
+            }
             if offset == 0 {
                 self.directoryStations = fetched
             } else {

@@ -1177,7 +1177,8 @@ public final class MusicService {
             return cachedCategoryDetail(id: id)
         }
         let base = cleanURL(serverURL)
-        guard let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        guard let encoded = id.addingPercentEncoding(withAllowedCharacters: allowed),
               let url = URL(string: "\(base)/api/category/\(encoded)") else {
             return cachedCategoryDetail(id: id)
         }
@@ -1381,7 +1382,7 @@ public final class MusicService {
         if let summary = await fetchStatsSummary(range: "30d", includeSkips: false, serverURL: serverURL, token: token) {
             var seen = Set<String>()
             var qualifiedTracks: [Track] = []
-            for ev in summary.recentHistory where ev.isQualifiedPlay && ev.listenedSec >= 30.0 {
+            for ev in summary.recentHistory where ev.isQualifiedPlay && ev.listenedSec >= 30.0 && !ev.trackId.hasPrefix("radio_") {
                 if seen.insert(ev.trackId).inserted {
                     qualifiedTracks.append(ev.toTrack())
                 }
@@ -1441,7 +1442,7 @@ public final class MusicService {
         if let summary = await fetchStatsSummary(range: "30d", includeSkips: false, serverURL: serverURL, token: token) {
             var combined: [Track] = []
             var seen = Set<String>()
-            for ev in summary.recentHistory where ev.isQualifiedPlay && ev.listenedSec >= 30.0 {
+            for ev in summary.recentHistory where ev.isQualifiedPlay && ev.listenedSec >= 30.0 && !ev.trackId.hasPrefix("radio_") {
                 if seen.insert(ev.trackId).inserted {
                     combined.append(ev.toTrack())
                 }
@@ -1608,7 +1609,7 @@ public final class MusicService {
             return
         }
         var current = loadPendingEventsLocked(userId: userId)
-        var byId = Dictionary(uniqueKeysWithValues: current.map { ($0.clientEventId, $0) })
+        var byId = Dictionary(current.map { ($0.clientEventId, $0) }, uniquingKeysWith: { first, _ in first })
         let tzMin = TimeZone.current.secondsFromGMT() / 60
 
         for entry in legacy.history where entry.durationListened >= 2.0 {
@@ -1797,7 +1798,7 @@ public final class MusicService {
                 break
             }
 
-            let acknowledgedIds = Dictionary(uniqueKeysWithValues: batch.map { ($0.clientEventId, $0.listenedSec) })
+            let acknowledgedIds = Dictionary(batch.map { ($0.clientEventId, $0.listenedSec) }, uniquingKeysWith: { _, latest in latest })
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                 listeningStatsQueue.async { [weak self] in
                     guard let self else {
@@ -3026,7 +3027,9 @@ public final class MusicService {
         guard !id.isEmpty else { return false }
         let base = cleanURL(serverURL)
         var restDeleted = false
-        if let deleteUrl = URL(string: "\(base)/api/playlists/\(id)") {
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+        if let deleteUrl = URL(string: "\(base)/api/playlists/\(encodedId)") {
             let req = authorizedStateRequest(url: deleteUrl, method: "DELETE", token: token)
             if let (_, resp) = try? await session.data(for: req),
                let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {

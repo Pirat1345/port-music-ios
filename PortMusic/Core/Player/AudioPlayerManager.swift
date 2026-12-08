@@ -102,10 +102,11 @@ public final class AudioPlayerManager: ObservableObject {
         return cache
     }()
     private var bufferingGraceWorkItem: DispatchWorkItem? = nil
-    private let persistenceQueue = DispatchQueue(label: "com.portmusic.player.persistence", qos: .utility)
+    private var persistenceQueue = DispatchQueue(label: "com.portmusic.player.persistence", qos: .utility)
     private var persistStateWorkItem: DispatchWorkItem? = nil
     private var persistRecentWorkItem: DispatchWorkItem? = nil
     private var playbackReportTask: Task<Void, Never>? = nil
+    private weak var activeObservedItem: AVPlayerItem? = nil
     nonisolated private static let sharedBackdropCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private struct ActiveListenSession {
@@ -333,6 +334,10 @@ public final class AudioPlayerManager: ObservableObject {
 
     public func clearResumeAndPlayerForLogout() {
         finalizeActiveListenSession(isComplete: false, syncIfOnline: false)
+        persistStateWorkItem?.cancel()
+        persistStateWorkItem = nil
+        persistRecentWorkItem?.cancel()
+        persistRecentWorkItem = nil
         avPlayer?.pause()
         if let token = timeObserverToken, let p = avPlayer {
             p.removeTimeObserver(token)
@@ -341,6 +346,7 @@ public final class AudioPlayerManager: ObservableObject {
         itemStatusObserver = nil
         itemDurationObserver = nil
         itemBufferObserver = nil
+        activeObservedItem = nil
         avPlayer?.replaceCurrentItem(with: nil)
         avPlayer = nil
 
@@ -373,12 +379,28 @@ public final class AudioPlayerManager: ObservableObject {
         playbackReportTask = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
 
+        let trackKey = lastPlayedTrackKey
+        let timeKey = lastPlayedTimeKey
+        let durationKey = lastPlayedDurationKey
+        let queueKey = lastPlayedQueueKey
+        let recentKey = recentTracksStorageKey
+
         let ud = UserDefaults.standard
-        ud.removeObject(forKey: lastPlayedTrackKey)
-        ud.removeObject(forKey: lastPlayedTimeKey)
-        ud.removeObject(forKey: lastPlayedDurationKey)
-        ud.removeObject(forKey: lastPlayedQueueKey)
-        ud.removeObject(forKey: recentTracksStorageKey)
+        ud.removeObject(forKey: trackKey)
+        ud.removeObject(forKey: timeKey)
+        ud.removeObject(forKey: durationKey)
+        ud.removeObject(forKey: queueKey)
+        ud.removeObject(forKey: recentKey)
+
+        // Auch laufende Bloecke auf persistenceQueue sauber ueberholen
+        persistenceQueue.async {
+            let defaults = UserDefaults.standard
+            defaults.removeObject(forKey: trackKey)
+            defaults.removeObject(forKey: timeKey)
+            defaults.removeObject(forKey: durationKey)
+            defaults.removeObject(forKey: queueKey)
+            defaults.removeObject(forKey: recentKey)
+        }
     }
 
     public func persistPlayerState() {
@@ -656,7 +678,24 @@ public final class AudioPlayerManager: ObservableObject {
             qualityOverride: nil,
             isQualityRetry: false,
             sourceContext: sourceContext,
-            queueId: queueId
+            queueId: queueId,
+            preferredQueueIndex: nil
+        )
+    }
+
+    public func playQueueItem(at index: Int, serverURL: String? = nil) {
+        guard queue.indices.contains(index) else { return }
+        let target = queue[index]
+        startPlayback(
+            track: target,
+            from: queue,
+            serverURL: serverURL ?? currentServerURL,
+            startAt: nil,
+            qualityOverride: nil,
+            isQualityRetry: false,
+            sourceContext: activeSourceContext,
+            queueId: activeQueueId,
+            preferredQueueIndex: index
         )
     }
 
@@ -668,7 +707,8 @@ public final class AudioPlayerManager: ObservableObject {
         qualityOverride: String?,
         isQualityRetry: Bool,
         sourceContext: String? = nil,
-        queueId: String? = nil
+        queueId: String? = nil,
+        preferredQueueIndex: Int? = nil
     ) {
         ensureAudioSessionActive()
         if let sUrl = serverURL, !sUrl.isEmpty {
@@ -732,7 +772,11 @@ public final class AudioPlayerManager: ObservableObject {
             // Queue aktualisieren
             if contextQueue.count > 1 {
                 self.queue = contextQueue
-                if let idx = contextQueue.firstIndex(where: { $0.id == track.id }) {
+                if let pref = preferredQueueIndex,
+                   contextQueue.indices.contains(pref),
+                   contextQueue[pref].id == track.id {
+                    self.queueIndex = pref
+                } else if let idx = contextQueue.firstIndex(where: { $0.id == track.id }) {
                     self.queueIndex = idx
                 } else {
                     self.queue.insert(track, at: 0)
@@ -743,7 +787,11 @@ public final class AudioPlayerManager: ObservableObject {
                 self.queue = [track]
                 self.queueIndex = 0
             } else {
-                if let idx = self.queue.firstIndex(where: { $0.id == track.id }) {
+                if let pref = preferredQueueIndex,
+                   self.queue.indices.contains(pref),
+                   self.queue[pref].id == track.id {
+                    self.queueIndex = pref
+                } else if let idx = self.queue.firstIndex(where: { $0.id == track.id }) {
                     self.queueIndex = idx
                 } else {
                     self.queue = [track]
@@ -870,6 +918,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         clearTrailingQueueItems(except: playerItem)
+        self.activeObservedItem = playerItem
         observePlayerItem(playerItem)
 
         if let existing = avPlayer {
@@ -1073,10 +1122,14 @@ public final class AudioPlayerManager: ObservableObject {
             if let current = currentTrack {
                 let startPos = self.currentTime
                 let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
-                play(track: current, from: queue.isEmpty ? [current] : queue, serverURL: effUrl)
-                if startPos > 0 {
-                    seek(to: startPos)
-                }
+                play(
+                    track: current,
+                    from: queue.isEmpty ? [current] : queue,
+                    serverURL: effUrl,
+                    startAt: startPos > 1.0 ? startPos : nil,
+                    sourceContext: activeSourceContext,
+                    queueId: activeQueueId
+                )
             }
             return
         }
@@ -1131,9 +1184,6 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         if SessionManager.shared.isOfflineMode || !SessionManager.shared.allowsOnlineRequests {
-            if SessionManager.shared.allowsOnlineRequests && SessionManager.shared.isPathSatisfied {
-                SessionManager.shared.reportSuspectedConnectionFailure()
-            }
             let downloader = OfflineDownloadManager.shared
             let playableIndices = queue.indices.filter { downloader.localAudioFileURL(for: queue[$0].id) != nil }
 
@@ -1405,14 +1455,24 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        if SessionManager.shared.isOfflineMode {
+        if SessionManager.shared.isOfflineMode || !SessionManager.shared.allowsOnlineRequests {
             let downloader = OfflineDownloadManager.shared
             var idx = queueIndex - 1
             while idx >= 0 && idx < queue.count {
                 if downloader.localAudioFileURL(for: queue[idx].id) != nil {
                     self.queueIndex = idx
                     self.isNavigatingBackward = true
-                    play(track: queue[idx], from: queue, serverURL: activeURL)
+                    startPlayback(
+                        track: queue[idx],
+                        from: queue,
+                        serverURL: activeURL,
+                        startAt: nil,
+                        qualityOverride: nil,
+                        isQualityRetry: false,
+                        sourceContext: activeSourceContext,
+                        queueId: activeQueueId,
+                        preferredQueueIndex: idx
+                    )
                     self.isNavigatingBackward = false
                     return
                 }
@@ -1421,10 +1481,26 @@ public final class AudioPlayerManager: ObservableObject {
 
             if let prevPastIdx = pastTracks.lastIndex(where: { downloader.localAudioFileURL(for: $0.id) != nil }) {
                 let prevTrack = pastTracks.remove(at: prevPastIdx)
-                self.queue.insert(prevTrack, at: 0)
-                self.queueIndex = 0
+                let targetIdx: Int
+                if let existingIdx = self.queue.firstIndex(where: { $0.id == prevTrack.id }) {
+                    targetIdx = existingIdx
+                } else {
+                    self.queue.insert(prevTrack, at: 0)
+                    targetIdx = 0
+                }
+                self.queueIndex = targetIdx
                 self.isNavigatingBackward = true
-                play(track: prevTrack, from: queue, serverURL: activeURL)
+                startPlayback(
+                    track: prevTrack,
+                    from: queue,
+                    serverURL: activeURL,
+                    startAt: nil,
+                    qualityOverride: nil,
+                    isQualityRetry: false,
+                    sourceContext: activeSourceContext,
+                    queueId: activeQueueId,
+                    preferredQueueIndex: targetIdx
+                )
                 self.isNavigatingBackward = false
                 return
             }
@@ -1432,10 +1508,26 @@ public final class AudioPlayerManager: ObservableObject {
             if let prevRecent = recentTracks.first(where: {
                 $0.id != currentTrack?.id && downloader.localAudioFileURL(for: $0.id) != nil
             }) {
-                self.queue.insert(prevRecent, at: 0)
-                self.queueIndex = 0
+                let targetIdx: Int
+                if let existingIdx = self.queue.firstIndex(where: { $0.id == prevRecent.id }) {
+                    targetIdx = existingIdx
+                } else {
+                    self.queue.insert(prevRecent, at: 0)
+                    targetIdx = 0
+                }
+                self.queueIndex = targetIdx
                 self.isNavigatingBackward = true
-                play(track: prevRecent, from: queue, serverURL: activeURL)
+                startPlayback(
+                    track: prevRecent,
+                    from: queue,
+                    serverURL: activeURL,
+                    startAt: nil,
+                    qualityOverride: nil,
+                    isQualityRetry: false,
+                    sourceContext: activeSourceContext,
+                    queueId: activeQueueId,
+                    preferredQueueIndex: targetIdx
+                )
                 self.isNavigatingBackward = false
                 return
             }
@@ -1449,7 +1541,17 @@ public final class AudioPlayerManager: ObservableObject {
             self.queueIndex = prevIndex
             let prevTrack = queue[prevIndex]
             self.isNavigatingBackward = true
-            play(track: prevTrack, from: queue, serverURL: activeURL)
+            startPlayback(
+                track: prevTrack,
+                from: queue,
+                serverURL: activeURL,
+                startAt: nil,
+                qualityOverride: nil,
+                isQualityRetry: false,
+                sourceContext: activeSourceContext,
+                queueId: activeQueueId,
+                preferredQueueIndex: prevIndex
+            )
             self.isNavigatingBackward = false
             return
         }
@@ -1461,20 +1563,52 @@ public final class AudioPlayerManager: ObservableObject {
 
         if !pastTracks.isEmpty {
             let prevTrack = pastTracks.removeLast()
-            self.queue.insert(prevTrack, at: 0)
-            self.queueIndex = 0
+            let targetIdx: Int
+            if let existingIdx = self.queue.firstIndex(where: { $0.id == prevTrack.id }) {
+                targetIdx = existingIdx
+            } else {
+                self.queue.insert(prevTrack, at: 0)
+                targetIdx = 0
+            }
+            self.queueIndex = targetIdx
             self.isNavigatingBackward = true
-            play(track: prevTrack, from: queue, serverURL: activeURL)
+            startPlayback(
+                track: prevTrack,
+                from: queue,
+                serverURL: activeURL,
+                startAt: nil,
+                qualityOverride: nil,
+                isQualityRetry: false,
+                sourceContext: activeSourceContext,
+                queueId: activeQueueId,
+                preferredQueueIndex: targetIdx
+            )
             self.isNavigatingBackward = false
             return
         }
 
         if recentTracks.count > 1 {
             let prevTrack = recentTracks[1]
-            self.queue.insert(prevTrack, at: 0)
-            self.queueIndex = 0
+            let targetIdx: Int
+            if let existingIdx = self.queue.firstIndex(where: { $0.id == prevTrack.id }) {
+                targetIdx = existingIdx
+            } else {
+                self.queue.insert(prevTrack, at: 0)
+                targetIdx = 0
+            }
+            self.queueIndex = targetIdx
             self.isNavigatingBackward = true
-            play(track: prevTrack, from: queue, serverURL: activeURL)
+            startPlayback(
+                track: prevTrack,
+                from: queue,
+                serverURL: activeURL,
+                startAt: nil,
+                qualityOverride: nil,
+                isQualityRetry: false,
+                sourceContext: activeSourceContext,
+                queueId: activeQueueId,
+                preferredQueueIndex: targetIdx
+            )
             self.isNavigatingBackward = false
             return
         }
@@ -1507,14 +1641,22 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private func rearmNextTrackPrebufferAfterQueueMutation() {
+        let effUrl = currentServerURL ?? SessionManager.shared.serverURL ?? ""
+        guard !effUrl.isEmpty else { return }
+        prepareNextTrackPrebufferIfNeeded(serverURL: effUrl, forceForDataSaverWindow: false)
+    }
+
     public func toggleShuffle() {
         isShuffle.toggle()
         clearPreloadedItems(keepOfflineOnly: false)
+        rearmNextTrackPrebufferAfterQueueMutation()
     }
 
     public func toggleRepeat() {
         isRepeat.toggle()
         clearPreloadedItems(keepOfflineOnly: false)
+        rearmNextTrackPrebufferAfterQueueMutation()
     }
 
     // MARK: - Queue Management
@@ -1547,6 +1689,7 @@ public final class AudioPlayerManager: ObservableObject {
         let insertIndex = min(queueIndex + 1, queue.count)
         queue.insert(contentsOf: tracks, at: insertIndex)
         clearPreloadedItems(keepOfflineOnly: false)
+        rearmNextTrackPrebufferAfterQueueMutation()
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
         }
@@ -1576,6 +1719,7 @@ public final class AudioPlayerManager: ObservableObject {
         upcoming.move(fromOffsets: fromOffsets, toOffset: toOffset)
         queue.replaceSubrange(startIdx..<queue.count, with: upcoming)
         clearPreloadedItems(keepOfflineOnly: false)
+        rearmNextTrackPrebufferAfterQueueMutation()
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
         }
@@ -1585,6 +1729,7 @@ public final class AudioPlayerManager: ObservableObject {
         guard queueArrayIndex > queueIndex, queueArrayIndex < queue.count else { return }
         queue.remove(at: queueArrayIndex)
         clearPreloadedItems(keepOfflineOnly: false)
+        rearmNextTrackPrebufferAfterQueueMutation()
         if JamManager.shared.isInJam {
             JamManager.shared.syncQueue(queue)
         }
@@ -1774,7 +1919,11 @@ public final class AudioPlayerManager: ObservableObject {
                 }
                 // Automatischer Übergang zum nächsten Track exakt einmalig beim Songende (kein Mehrfach-Trigger beim Autoplay-Laden)
                 if !self.handledEndForCurrentItem && self.isPlaying && self.currentTrack?.isLive != true && self.duration > 1.0 && self.currentTime >= self.duration - 0.35 {
-                    self.playerItemDidReachEnd()
+                    self.handleNaturalTrackEnd(
+                        endedItem: self.avPlayer?.currentItem,
+                        capturedPosition: self.currentTime,
+                        capturedItemDuration: self.duration
+                    )
                     return
                 }
             }
@@ -2071,53 +2220,95 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    @objc private func playerItemDidReachEnd() {
+    @objc private func playerItemDidReachEnd(_ notification: Notification) {
+        let endedItem = notification.object as? AVPlayerItem
+        let rawPos = endedItem?.currentTime().seconds
+        let rawDur = endedItem?.duration.seconds
+        let capturedPos = (rawPos?.isFinite == true) ? rawPos : nil
+        let capturedDur = (rawDur?.isFinite == true) ? rawDur : nil
         Task { @MainActor in
-            guard self.isPlaying else {
-                print("AudioPlayerManager: Item ended while paused, skipping ignored")
-                return
-            }
-            guard !self.handledEndForCurrentItem else { return }
-            if self.duration > 5.0 && self.currentTime < self.duration - 3.0 {
-                // Timescale-Verdopplungs-Bug abfangen: Wenn AVPlayer den Song bei ca. der Hälfte der Spieldauer regulär beendet
-                if self.currentTime > 30.0 && self.currentTime >= (self.duration * 0.42) && self.currentTime <= (self.duration * 0.58) {
-                    self.handledEndForCurrentItem = true
-                    print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei EOF erkannt (\(self.currentTime)/\(self.duration)). Dauer korrigiert, springe zum nächsten Titel.")
-                    self.duration = self.currentTime
-                    self.finalizeActiveListenSession(isComplete: true, syncIfOnline: true)
-                    if let track = self.currentTrack {
-                        PodcastProgressStore.shared.recordProgress(
-                            track: track,
-                            positionSeconds: self.duration,
-                            durationSeconds: self.duration,
-                            isCompleted: true,
-                            forcePersist: true
-                        )
-                    }
-                    self.next()
-                    return
-                }
-                print("AudioPlayerManager: Premature stream end at \(self.currentTime)/\(self.duration), skipping ignored")
-                return
-            }
-            self.handledEndForCurrentItem = true
-            self.finalizeActiveListenSession(isComplete: true, syncIfOnline: true)
-            if let track = self.currentTrack {
-                PodcastProgressStore.shared.recordProgress(
-                    track: track,
-                    positionSeconds: self.duration,
-                    durationSeconds: self.duration,
-                    isCompleted: true,
-                    forcePersist: true
-                )
-            }
-            self.next()
+            self.handleNaturalTrackEnd(
+                endedItem: endedItem,
+                capturedPosition: capturedPos,
+                capturedItemDuration: capturedDur
+            )
         }
     }
 
+    private func handleNaturalTrackEnd(
+        endedItem: AVPlayerItem?,
+        capturedPosition: Double?,
+        capturedItemDuration: Double?
+    ) {
+        if let endedItem, let expected = self.activeObservedItem, endedItem !== expected {
+            return
+        }
+        guard self.isPlaying else {
+            print("AudioPlayerManager: Item ended while paused, skipping ignored")
+            return
+        }
+        guard !self.handledEndForCurrentItem else { return }
+
+        let pos = max(self.currentTime, capturedPosition ?? 0.0)
+        let itemDur = (capturedItemDuration ?? 0.0) > 1.0 ? capturedItemDuration! : 0.0
+        let expectedDur = self.duration > 5.0 ? self.duration : itemDur
+
+        // Wenn AVPlayerItem selbst sein echtes Medien-EOF erreicht hat (z. B. Metadaten-Dauer leicht länger als Stream),
+        // zählt das regulär als Songende statt fälschlich zu hängen.
+        let reachedMediaEOF = itemDur > 5.0 && (capturedPosition ?? 0.0) >= (itemDur - 1.5) && pos >= (expectedDur * 0.85)
+
+        if expectedDur > 5.0 && pos < expectedDur - 3.0 && !reachedMediaEOF {
+            // Timescale-Verdopplungs-Bug abfangen: Wenn AVPlayer den Song bei ca. der Hälfte der Spieldauer regulär beendet
+            if pos > 30.0 && pos >= (expectedDur * 0.42) && pos <= (expectedDur * 0.58) {
+                self.handledEndForCurrentItem = true
+                print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei EOF erkannt (\(pos)/\(expectedDur)). Dauer korrigiert, springe zum nächsten Titel.")
+                self.duration = pos
+                self.finalizeActiveListenSession(isComplete: true, syncIfOnline: true)
+                if let track = self.currentTrack {
+                    PodcastProgressStore.shared.recordProgress(
+                        track: track,
+                        positionSeconds: self.duration,
+                        durationSeconds: self.duration,
+                        isCompleted: true,
+                        forcePersist: true
+                    )
+                }
+                self.next()
+                return
+            }
+            print("AudioPlayerManager: Premature stream end at \(pos)/\(expectedDur)")
+            if let track = self.currentTrack, !track.isLive {
+                self.handlePlaybackFailure(failedTrack: track, error: endedItem?.error)
+            } else {
+                self.isPlaying = false
+                self.isBuffering = false
+                self.updateNowPlayingInfo()
+            }
+            return
+        }
+        self.handledEndForCurrentItem = true
+        self.finalizeActiveListenSession(isComplete: true, syncIfOnline: true)
+        if let track = self.currentTrack {
+            PodcastProgressStore.shared.recordProgress(
+                track: track,
+                positionSeconds: self.duration > 0 ? self.duration : pos,
+                durationSeconds: self.duration > 0 ? self.duration : pos,
+                isCompleted: true,
+                forcePersist: true
+            )
+        }
+        self.next()
+    }
+
     @objc private func playerItemDidFailToEnd(_ notification: Notification) {
+        let failedItem = notification.object as? AVPlayerItem
+        let failError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+        let rawPos = failedItem?.currentTime().seconds
+        let capturedPos = (rawPos?.isFinite == true) ? rawPos : nil
         Task { @MainActor in
-            let failError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            if let failedItem, let expected = self.activeObservedItem, failedItem !== expected {
+                return
+            }
             if !self.isPlayingOffline && self.isConnectionFailureError(failError) {
                 SessionManager.shared.reportSuspectedConnectionFailure(failError)
             }
@@ -2125,10 +2316,11 @@ public final class AudioPlayerManager: ObservableObject {
                 print("AudioPlayerManager: Stream failed while paused, skipping ignored")
                 return
             }
-            if self.duration > 5.0 && self.currentTime < self.duration - 3.0 {
-                if self.currentTime > 30.0 && self.currentTime >= (self.duration * 0.42) && self.currentTime <= (self.duration * 0.58) {
-                    print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei Stream-Ende erkannt (\(self.currentTime)/\(self.duration)). Korrigiere und springe weiter.")
-                    self.duration = self.currentTime
+            let pos = max(self.currentTime, capturedPos ?? 0.0)
+            if self.duration > 5.0 && pos < self.duration - 3.0 {
+                if pos > 30.0 && pos >= (self.duration * 0.42) && pos <= (self.duration * 0.58) {
+                    print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei Stream-Ende erkannt (\(pos)/\(self.duration)). Korrigiere und springe weiter.")
+                    self.duration = pos
                     if let track = self.currentTrack {
                         PodcastProgressStore.shared.recordProgress(
                             track: track,
@@ -2146,9 +2338,9 @@ public final class AudioPlayerManager: ObservableObject {
                     if let track = self.currentTrack {
                         PodcastProgressStore.shared.recordProgress(
                             track: track,
-                            positionSeconds: self.duration,
+                            positionSeconds: pos,
                             durationSeconds: self.duration,
-                            isCompleted: true,
+                            isCompleted: false,
                             forcePersist: true
                         )
                     }
@@ -2157,24 +2349,42 @@ public final class AudioPlayerManager: ObservableObject {
                     self.isAdvancingAfterFailure = false
                     return
                 }
-                print("AudioPlayerManager: Premature stream failure at \(self.currentTime)/\(self.duration), skipping ignored")
-                if self.configuredSkipTimeoutSeconds == 0 {
+                print("AudioPlayerManager: Premature stream failure at \(pos)/\(self.duration)")
+                if let track = self.currentTrack {
+                    PodcastProgressStore.shared.recordProgress(
+                        track: track,
+                        positionSeconds: pos,
+                        durationSeconds: self.duration,
+                        isCompleted: false,
+                        forcePersist: true
+                    )
+                    self.handlePlaybackFailure(failedTrack: track, error: failError)
+                } else {
                     self.isPlaying = false
                     self.isBuffering = false
                     self.updateNowPlayingInfo()
                 }
                 return
             }
+            let genuinelyCompleted = (self.duration > 5.0 && pos >= self.duration - 3.0)
             if let track = self.currentTrack {
                 PodcastProgressStore.shared.recordProgress(
                     track: track,
-                    positionSeconds: self.duration,
+                    positionSeconds: genuinelyCompleted ? self.duration : pos,
                     durationSeconds: self.duration,
-                    isCompleted: true,
+                    isCompleted: genuinelyCompleted,
                     forcePersist: true
                 )
             }
-            self.next()
+            if genuinelyCompleted {
+                self.next()
+            } else if let track = self.currentTrack {
+                self.handlePlaybackFailure(failedTrack: track, error: failError)
+            } else {
+                self.isPlaying = false
+                self.isBuffering = false
+                self.updateNowPlayingInfo()
+            }
         }
     }
 

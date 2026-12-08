@@ -34,6 +34,9 @@ public final class SystemVolumeManager: ObservableObject {
             let updated = change.newValue ?? audioSession.outputVolume
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                if self.volumeSlider != nil {
+                    AudioPlayerManager.shared.setVolume(1.0)
+                }
                 if abs(self.volume - updated) > 0.001 {
                     self.volume = updated
                 }
@@ -45,6 +48,9 @@ public final class SystemVolumeManager: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] notif in
                 guard let self = self else { return }
+                if self.volumeSlider != nil {
+                    AudioPlayerManager.shared.setVolume(1.0)
+                }
                 let updated = (notif.userInfo?["AVSystemController_AudioVolumeNotificationParameter"] as? Float)
                     ?? AVAudioSession.sharedInstance().outputVolume
                 if abs(self.volume - updated) > 0.001 {
@@ -76,6 +82,14 @@ public final class SystemVolumeManager: ObservableObject {
                 }
             }
         }
+        #if targetEnvironment(simulator)
         AudioPlayerManager.shared.setVolume(clamped)
+        #else
+        if volumeSlider != nil {
+            AudioPlayerManager.shared.setVolume(1.0)
+        } else {
+            AudioPlayerManager.shared.setVolume(clamped)
+        }
+        #endif
     }
 }

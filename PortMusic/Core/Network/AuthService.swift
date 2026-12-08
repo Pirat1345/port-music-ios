@@ -224,6 +224,7 @@ public final class AuthService {
         guard !base.isEmpty, let url = URL(string: "\(base)/api/auth/logout") else { return }
         let request = makeRequest(url: url, method: "POST", token: token, bodyData: Data("{}".utf8))
         let session = makeEphemeralSession(timeout: 5.0)
+        defer { session.finishTasksAndInvalidate() }
         _ = try? await session.data(for: request)
     }
 
@@ -237,6 +238,7 @@ public final class AuthService {
 
         let request = makeRequest(url: url, method: "GET", token: token)
         let session = makeEphemeralSession(timeout: timeout)
+        defer { session.finishTasksAndInvalidate() }
 
         let data: Data
         let response: URLResponse
@@ -331,6 +333,7 @@ public final class AuthService {
 
         let request = makeRequest(url: url, method: "POST", bodyData: httpBody)
         let session = makeEphemeralSession(timeout: 12.0)
+        defer { session.finishTasksAndInvalidate() }
 
         let data: Data
         let response: URLResponse
@@ -474,6 +477,7 @@ public final class AuthService {
 
         let request = makeRequest(url: url, method: "POST", bodyData: bodyData)
         let session = makeEphemeralSession(timeout: 10.0)
+        defer { session.finishTasksAndInvalidate() }
 
         let data: Data
         let response: URLResponse
@@ -532,6 +536,7 @@ public final class AuthService {
 
         let request = makeRequest(url: url, method: "GET")
         let session = makeEphemeralSession()
+        defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.data(for: request)
             if let httpRes = response as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {
@@ -561,6 +566,7 @@ public final class AuthService {
 
         let request = makeRequest(url: url, method: "POST", bodyData: bodyData)
         let session = makeEphemeralSession()
+        defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.data(for: request)
             if let httpRes = response as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {
@@ -604,6 +610,7 @@ public final class AuthService {
 
         let request = makeRequest(url: url, method: "POST", bodyData: httpBody)
         let session = makeEphemeralSession()
+        defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.data(for: request)
             if let httpRes = response as? HTTPURLResponse {
