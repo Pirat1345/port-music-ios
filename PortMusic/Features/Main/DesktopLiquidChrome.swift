@@ -68,10 +68,14 @@ public final class PortDesktopNavHookView: UIView {
 
 // MARK: - Taktiler Button-Stil (Saubere Press-Animation ohne Touch-Verlust in Liquid-Glass-Containern)
 
-private struct PortTactileButtonStyle: ButtonStyle {
-    var pressedScale: CGFloat = 0.90
+public struct PortTactileButtonStyle: ButtonStyle {
+    public var pressedScale: CGFloat
 
-    func makeBody(configuration: Configuration) -> some View {
+    public init(pressedScale: CGFloat = 0.90) {
+        self.pressedScale = pressedScale
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
             .opacity(configuration.isPressed ? 0.78 : 1.0)

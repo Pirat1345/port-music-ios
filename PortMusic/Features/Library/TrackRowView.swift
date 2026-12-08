@@ -52,6 +52,7 @@ public struct TrackRowView: View {
     public var onTap: (() -> Void)? = nil
     public var onEditLocalMetadata: ((Track) -> Void)? = nil
     public var onDeleteLocalTrack: ((Track) -> Void)? = nil
+    public var useFlatListRowStyle: Bool = false
 
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
@@ -79,7 +80,8 @@ public struct TrackRowView: View {
         queueId: String? = nil,
         onTap: (() -> Void)? = nil,
         onEditLocalMetadata: ((Track) -> Void)? = nil,
-        onDeleteLocalTrack: ((Track) -> Void)? = nil
+        onDeleteLocalTrack: ((Track) -> Void)? = nil,
+        useFlatListRowStyle: Bool = false
     ) {
         self.track = track
         self.index = index
@@ -100,6 +102,7 @@ public struct TrackRowView: View {
         self.onTap = onTap
         self.onEditLocalMetadata = onEditLocalMetadata
         self.onDeleteLocalTrack = onDeleteLocalTrack
+        self.useFlatListRowStyle = useFlatListRowStyle
         self._localLiked = State(initialValue: isLiked)
     }
 
@@ -169,21 +172,30 @@ public struct TrackRowView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PlainButtonStyle())
+                    .accessibilityLabel(localLiked ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen")
+                }
+
+                if useFlatListRowStyle, !track.duration.isEmpty, track.duration != "0:00" {
+                    Text(track.duration)
+                        .font(.system(size: 12.5, weight: .regular).monospacedDigit())
+                        .foregroundColor(Color.white.opacity(0.48))
+                        .padding(.trailing, 4)
                 }
 
                 // 3-Dots Action Menu
                 actionMenu
+                    .accessibilityLabel("Weitere Aktionen für \(track.title)")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(minHeight: 56)
+        .padding(.horizontal, useFlatListRowStyle ? 4 : 12)
+        .padding(.vertical, useFlatListRowStyle ? 6 : 8)
+        .frame(minHeight: useFlatListRowStyle ? 60 : 56)
         .background(
             isPlayingThis
                 ? Color.white.opacity(0.08)
-                : Color.white.opacity(0.02)
+                : (useFlatListRowStyle ? Color.clear : Color.white.opacity(0.02))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: useFlatListRowStyle ? 12 : 10, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
             handleRowTap()
@@ -234,9 +246,18 @@ public struct TrackRowView: View {
                     .frame(width: 44, height: 44)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             } placeholder: {
-                Image(systemName: "music.note")
-                    .font(.system(size: 16))
-                    .foregroundColor(Color.white.opacity(0.35))
+                ZStack {
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.10), Color.white.opacity(0.04)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Image(systemName: track.isDeviceLocal ? "waveform" : "music.note")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(Color.white.opacity(0.45))
+                }
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
             // Play State Overlay

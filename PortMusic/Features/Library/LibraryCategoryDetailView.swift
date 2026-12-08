@@ -150,7 +150,13 @@ public struct LibraryCategoryDetailView: View {
             categoryRootView
         }
         .navigationTitle(folderTitle ?? viewTitle)
-        .navigationBarTitleDisplayMode(normalizedCategory == "playlists" && folderId == nil ? .large : .inline)
+        .navigationBarTitleDisplayMode(
+            (normalizedCategory == "playlists" && folderId == nil)
+            || normalizedCategory == "local-files"
+            || normalizedCategory == "server-files"
+            ? .large
+            : .inline
+        )
         .preferredColorScheme(.dark)
         .tint(.white)
         .toolbar {
@@ -294,6 +300,20 @@ public struct LibraryCategoryDetailView: View {
                     placement: .navigationBarDrawer(displayMode: .automatic),
                     prompt: "Suchen"
                 )
+        } else if normalizedCategory == "local-files" {
+            content()
+                .searchable(
+                    text: $searchQuery,
+                    placement: .navigationBarDrawer(displayMode: .automatic),
+                    prompt: "Handy-Musik durchsuchen"
+                )
+        } else if normalizedCategory == "server-files" {
+            content()
+                .searchable(
+                    text: $searchQuery,
+                    placement: .navigationBarDrawer(displayMode: .automatic),
+                    prompt: "Server-Dateien durchsuchen"
+                )
         } else {
             content()
         }
@@ -314,15 +334,11 @@ public struct LibraryCategoryDetailView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.ignoresSafeArea())
         } else if normalizedCategory == "local-files" {
-            LibraryLocalFilesView(serverURL: serverURL)
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
+            LibraryLocalFilesView(serverURL: serverURL, searchQuery: $searchQuery)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.ignoresSafeArea())
         } else if normalizedCategory == "server-files" {
-            LibraryServerAudioFilesView(serverURL: serverURL)
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
+            LibraryServerAudioFilesView(serverURL: serverURL, searchQuery: $searchQuery)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.ignoresSafeArea())
         } else {

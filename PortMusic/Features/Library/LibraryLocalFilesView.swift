@@ -3,263 +3,202 @@ import SwiftUI
 // MARK: - On-Device Local Audio Files View (Strictly Isolated From Server & Analytics)
 public struct LibraryLocalFilesView: View {
     public let serverURL: String
+    @Binding public var searchQuery: String
 
+    private enum LocalSortMode: String, CaseIterable {
+        case recent = "Zuletzt hinzugefügt"
+        case title = "Titel"
+        case artist = "Interpret"
+        case album = "Album"
+    }
+
+    @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var deviceAudio = DeviceAudioManager.shared
 
-    @State private var searchQuery: String = ""
+    @State private var sortMode: LocalSortMode = .recent
     @State private var showFileImporter: Bool = false
     @State private var showClearAllAlert: Bool = false
     @State private var importBannerText: String? = nil
     @State private var editingTrack: Track? = nil
     @State private var deleteCandidateTrack: Track? = nil
 
-    public init(serverURL: String) {
+    public init(serverURL: String, searchQuery: Binding<String> = .constant("")) {
         self.serverURL = serverURL
+        self._searchQuery = searchQuery
     }
 
     private var filteredTracks: [Track] {
-        let all = deviceAudio.tracks
+        var list = deviceAudio.tracks
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return all }
-        return all.filter {
-            $0.title.lowercased().contains(q)
-            || $0.artist.lowercased().contains(q)
-            || ($0.album?.lowercased().contains(q) ?? false)
+        if !q.isEmpty {
+            list = list.filter {
+                $0.title.lowercased().contains(q)
+                || $0.artist.lowercased().contains(q)
+                || ($0.album?.lowercased().contains(q) ?? false)
+            }
         }
+        switch sortMode {
+        case .recent:
+            break
+        case .title:
+            list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .artist:
+            list.sort { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
+        case .album:
+            list.sort { ($0.album ?? "").localizedCaseInsensitiveCompare($1.album ?? "") == .orderedAscending }
+        }
+        return list
     }
 
     public var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                // Status- & Abgrenzungs-Leiste + Import-Button
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "iphone")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(0.75))
-                        Text(deviceAudio.count == 0
-                             ? "Nur auf diesem Gerät · Kein Server-Sync"
-                             : "\(deviceAudio.count) \(deviceAudio.count == 1 ? "Titel" : "Titel") · \(deviceAudio.formattedTotalStorage()) · Nur lokal")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(Color.white.opacity(0.65))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.07))
-                    .clipShape(Capsule())
+        let tracks = filteredTracks
 
-                    Spacer()
-
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showFileImporter = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 12, weight: .bold))
-                            Text("Hinzufügen")
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundColor(.black)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color.white)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-
-                if deviceAudio.isImporting {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            .scaleEffect(0.85)
-                        Text("Audiodateien werden importiert...")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(Color.white.opacity(0.80))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                } else if let banner = importBannerText {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundColor(Color(hex: "#30d158"))
-                        Text(banner)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundColor(.white)
-                        Spacer()
-                        Button {
-                            importBannerText = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(Color.white.opacity(0.50))
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-
-                // Suchleiste
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14))
-                        .foregroundColor(Color.white.opacity(0.40))
-                    TextField("Handy-Musik durchsuchen...", text: $searchQuery)
-                        .font(.system(size: 13))
-                        .foregroundColor(.white)
-                        .autocorrectionDisabled()
-                    if !searchQuery.isEmpty {
-                        Button(action: { searchQuery = "" }) {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 14))
-                                .foregroundColor(Color.white.opacity(0.40))
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color.white.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.12), lineWidth: 1))
-
-                if !filteredTracks.isEmpty {
-                    HStack(spacing: 12) {
-                        Button(action: {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            if let first = filteredTracks.first {
-                                player.play(
-                                    track: first,
-                                    from: filteredTracks,
-                                    serverURL: serverURL,
-                                    sourceContext: "device_local",
-                                    queueId: "device-local"
-                                )
+        Group {
+            if deviceAudio.count == 0 && !deviceAudio.isImporting {
+                emptyDeviceStateView
+            } else {
+                List {
+                    // Header-Metadaten & Status (ruhige Typo ohne Debug-Pill, kein doppelter CTA)
+                    Section {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "iphone")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(Color.white.opacity(0.60))
+                                Text("\(deviceAudio.count) Titel · \(deviceAudio.formattedTotalStorage()) · Nur auf diesem iPhone")
+                                    .font(.subheadline)
+                                    .foregroundColor(Color.white.opacity(0.62))
+                                    .lineLimit(1)
                             }
-                        }) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                Text("Abspielen")
-                                    .font(.system(size: 14, weight: .semibold))
-                            }
-                            .foregroundColor(.black)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(PlainButtonStyle())
 
-                        Button(action: {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            let shuffled = filteredTracks.shuffled()
-                            if let first = shuffled.first {
-                                player.play(
-                                    track: first,
-                                    from: shuffled,
-                                    serverURL: serverURL,
-                                    sourceContext: "device_local",
-                                    queueId: "device-local"
-                                )
-                            }
-                        }) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "shuffle")
-                                    .font(.system(size: 13, weight: .bold))
-                                Text("Zufallswiedergabe")
-                                    .font(.system(size: 14, weight: .semibold))
-                            }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.white.opacity(0.10))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-                }
-
-                if filteredTracks.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: deviceAudio.count == 0 ? "music.note.house.fill" : "magnifyingglass")
-                            .font(.system(size: 40))
-                            .foregroundColor(Color.white.opacity(0.30))
-
-                        Text(deviceAudio.count == 0 ? "Noch keine lokale Handy-Musik" : "Keine Treffer")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(0.85))
-
-                        Text(deviceAudio.count == 0
-                             ? "Lade MP3-, M4A-, FLAC- oder WAV-Dateien direkt aus der Dateien-App in Port Music. Diese Dateien bleiben strikt auf deinem iPhone – ohne Server-Sync und ohne Hörverlauf."
-                             : "Für \"\(searchQuery)\" wurden keine lokalen Dateien gefunden.")
-                            .font(.system(size: 13))
-                            .foregroundColor(Color.white.opacity(0.50))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 16)
-
-                        if deviceAudio.count == 0 {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                showFileImporter = true
-                            } label: {
+                            if deviceAudio.isImporting {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                        .scaleEffect(0.85)
+                                    Text("Audiodateien werden importiert...")
+                                        .font(.subheadline)
+                                        .foregroundColor(Color.white.opacity(0.85))
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.white.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            } else if let banner = importBannerText {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "folder.badge.plus")
-                                        .font(.system(size: 14, weight: .semibold))
-                                    Text("Audiodateien vom iPhone laden")
-                                        .font(.system(size: 14, weight: .semibold))
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(Color(hex: "#30d158"))
+                                    Text(banner)
+                                        .font(.subheadline)
+                                        .foregroundColor(.white)
+                                    Spacer()
+                                    Button {
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
+                                            importBannerText = nil
+                                        }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundColor(Color.white.opacity(0.55))
+                                            .frame(width: 28, height: 28)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(PlainButtonStyle())
+                                    .accessibilityLabel("Hinweis schließen")
                                 }
-                                .foregroundColor(.black)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 12)
-                                .background(Color.white)
-                                .clipShape(Capsule())
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
-                            .buttonStyle(PlainButtonStyle())
-                            .padding(.top, 4)
+
+                            if !tracks.isEmpty {
+                                playbackActionButtons(tracks: tracks)
+                            }
+                        }
+                        .padding(.top, 4)
+                        .padding(.bottom, 6)
+                        .listRowBackground(Color.black)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 8, trailing: 20))
+                    }
+
+                    if tracks.isEmpty {
+                        Section {
+                            VStack(spacing: 10) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 32, weight: .medium))
+                                    .foregroundColor(Color.white.opacity(0.32))
+                                Text("Keine Treffer für \"\(searchQuery)\"")
+                                    .font(.headline)
+                                    .foregroundColor(.white)
+                                Text("Prüfe die Schreibweise oder lade weitere Titel über + hinzu.")
+                                    .font(.subheadline)
+                                    .foregroundColor(Color.white.opacity(0.55))
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                            .listRowBackground(Color.black)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                        }
+                    } else {
+                        Section {
+                            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                                TrackRowView(
+                                    track: track,
+                                    index: index,
+                                    contextQueue: tracks,
+                                    serverURL: serverURL,
+                                    isLiked: false,
+                                    isDownloaded: false,
+                                    showCover: true,
+                                    showTrackNumber: false,
+                                    sourceContext: "device_local",
+                                    queueId: "device-local",
+                                    onEditLocalMetadata: { target in
+                                        editingTrack = target
+                                    },
+                                    onDeleteLocalTrack: { target in
+                                        deleteCandidateTrack = target
+                                    },
+                                    useFlatListRowStyle: true
+                                )
+                                .listRowBackground(Color.black)
+                                .listRowSeparatorTint(Color.white.opacity(0.11))
+                                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        deleteCandidateTrack = track
+                                    } label: {
+                                        Label("Löschen", systemImage: "trash")
+                                    }
+                                    Button {
+                                        editingTrack = track
+                                    } label: {
+                                        Label("Bearbeiten", systemImage: "pencil")
+                                    }
+                                    .tint(Color(white: 0.28))
+                                }
+                            }
                         }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 44)
-                } else {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(filteredTracks.enumerated()), id: \.element.id) { index, track in
-                            TrackRowView(
-                                track: track,
-                                index: index,
-                                contextQueue: filteredTracks,
-                                serverURL: serverURL,
-                                isLiked: false,
-                                isDownloaded: false,
-                                showCover: true,
-                                showTrackNumber: false,
-                                sourceContext: "device_local",
-                                queueId: "device-local",
-                                onEditLocalMetadata: { target in
-                                    editingTrack = target
-                                },
-                                onDeleteLocalTrack: { target in
-                                    deleteCandidateTrack = target
-                                }
-                            )
-                        }
+
+                    Section {
+                        Color.clear
+                            .frame(height: bottomReserveHeight)
+                            .listRowBackground(Color.black)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets())
                     }
                 }
-
-                Spacer(minLength: 120)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(Color.black.ignoresSafeArea())
             }
         }
         .toolbar {
@@ -270,15 +209,24 @@ public struct LibraryLocalFilesView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel("Audiodateien hinzufügen")
 
-                if deviceAudio.count > 0 {
-                    Menu {
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("Audiodateien importieren", systemImage: "folder.badge.plus")
+                Menu {
+                    Picker("Sortieren nach", selection: $sortMode) {
+                        ForEach(LocalSortMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
                         }
+                    }
 
+                    Divider()
+
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("Dateien oder Ordner importieren", systemImage: "folder.badge.plus")
+                    }
+
+                    if deviceAudio.count > 0 {
                         Divider()
 
                         Button(role: .destructive) {
@@ -286,10 +234,11 @@ public struct LibraryLocalFilesView: View {
                         } label: {
                             Label("Alle lokalen Dateien löschen", systemImage: "trash")
                         }
-                    } label: {
-                        Image(systemName: "ellipsis")
                     }
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
+                .accessibilityLabel("Optionen für lokale Dateien")
             }
         }
         .fileImporter(
@@ -336,6 +285,116 @@ public struct LibraryLocalFilesView: View {
         }
     }
 
+    private var emptyDeviceStateView: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 16) {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 78, height: 78)
+                    Image(systemName: "iphone")
+                        .font(.system(size: 32, weight: .medium))
+                        .foregroundColor(.white.opacity(0.85))
+                }
+                .padding(.top, 48)
+
+                Text("Noch keine Handy-Musik")
+                    .font(.title3.weight(.semibold))
+                    .foregroundColor(.white)
+
+                Text("Importiere MP3-, M4A-, FLAC- oder WAV-Dateien direkt vom iPhone. Diese Musik bleibt strikt auf deinem Gerät – ohne Server-Sync und ohne Hörverlauf.")
+                    .font(.subheadline)
+                    .foregroundColor(Color.white.opacity(0.60))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    showFileImporter = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("Dateien vom iPhone laden")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 13)
+                    .background(Color.white)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
+                .padding(.top, 6)
+
+                Spacer(minLength: bottomReserveHeight)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    private func playbackActionButtons(tracks: [Track]) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                if let first = tracks.first {
+                    player.play(
+                        track: first,
+                        from: tracks,
+                        serverURL: serverURL,
+                        sourceContext: "device_local",
+                        queueId: "device-local"
+                    )
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                    Text("Abspielen")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .foregroundColor(.black)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
+
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                let shuffled = tracks.shuffled()
+                if let first = shuffled.first {
+                    player.play(
+                        track: first,
+                        from: shuffled,
+                        serverURL: serverURL,
+                        sourceContext: "device_local",
+                        queueId: "device-local"
+                    )
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 14, weight: .bold))
+                    Text("Zufallswiedergabe")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(Color.white.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                )
+            }
+            .buttonStyle(PortTactileButtonStyle(pressedScale: 0.97))
+        }
+    }
+
     private func handleFileImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
@@ -345,7 +404,7 @@ public struct LibraryLocalFilesView: View {
                 await MainActor.run {
                     var parts: [String] = []
                     if summary.importedCount > 0 {
-                        parts.append("\(summary.importedCount) \(summary.importedCount == 1 ? "Titel" : "Titel") importiert")
+                        parts.append("\(summary.importedCount) Titel importiert")
                     }
                     if summary.duplicateCount > 0 {
                         parts.append("\(summary.duplicateCount) \(summary.duplicateCount == 1 ? "Duplikat" : "Duplikate") übersprungen")
@@ -354,7 +413,9 @@ public struct LibraryLocalFilesView: View {
                         parts.append("\(summary.failedCount) fehlgeschlagen")
                     }
                     if !parts.isEmpty {
-                        importBannerText = parts.joined(separator: " · ")
+                        withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
+                            importBannerText = parts.joined(separator: " · ")
+                        }
                     }
                 }
             }

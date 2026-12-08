@@ -72,10 +72,6 @@ public enum LiquidTabID: String, CaseIterable, Identifiable {
     }
 }
 
-private final class ScrollDragTracker {
-    var anchorY: CGFloat = 0
-}
-
 struct MeasuredTabBarMetrics: Equatable {
     var topFromBottom: CGFloat = 0
     var bottomFromBottom: CGFloat = 0
@@ -105,7 +101,6 @@ public struct MainTabView: View {
     @AppStorage("navbar_custom_tabs") private var customTabsRaw: String = "home,library,radio,search"
     @State private var isMinimized: Bool = false
     @State private var showNavbarSettings: Bool = false
-    private let scrollDragTracker = ScrollDragTracker()
     @Namespace private var bottomGlassNamespace
 
     private var currentTabsList: [LiquidTabID] {
@@ -245,6 +240,8 @@ public struct MainTabView: View {
                     let useNativeSearchRole = !useCompactNativeHost && separateLastTab
                     let hideSystemTabBar = effectiveIsMinimized || useCompactNativeHost
 
+                    let routeSignature = "\(activeLiquidTab.rawValue)_\(homePath.count)_\(libraryPath.count)_\(radioPath.count)_\(podcastsPath.count)_\(searchPath.count)"
+
                     compactRootTabView(
                         useNativeSearchRole: useNativeSearchRole,
                         hideNativeTabBar: hideSystemTabBar
@@ -252,7 +249,20 @@ public struct MainTabView: View {
                     .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)_\(useCompactNativeHost)")
                     .toolbar(hideSystemTabBar ? .hidden : .visible, for: .tabBar)
                     .background(
-                        Group {
+                        ZStack {
+                            TabScrollMinimizeObserver(
+                                isEnabled: allowScrollMinimize,
+                                isMinimized: effectiveIsMinimized,
+                                routeSignature: routeSignature,
+                                onSetMinimized: { nextMinimized in
+                                    let anim: Animation = UIAccessibility.isReduceMotionEnabled
+                                        ? .easeOut(duration: 0.16)
+                                        : .spring(response: 0.32, dampingFraction: 1.0)
+                                    withAnimation(anim) {
+                                        isMinimized = nextMinimized
+                                    }
+                                }
+                            )
                             if !useCompactNativeHost {
                                 TabBarLongPressModifier(
                                     tabsKey: "\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)",
@@ -269,35 +279,16 @@ public struct MainTabView: View {
                             }
                         }
                     )
-                    // Detektiert vertikale Scroll-Bewegungen ohne Redraw-Spam und ohne TabView-Layout-Bremse
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 36)
-                            .onChanged { val in
-                                guard allowScrollMinimize else { return }
-                                let dy = val.translation.height
-                                let absDy = abs(dy)
-                                let absDx = abs(val.translation.width)
-
-                                // Reagiere selektiv auf eindeutige vertikale Scrollbewegungen
-                                guard absDy > absDx * 1.9 else { return }
-
-                                let delta = dy - scrollDragTracker.anchorY
-                                if delta < -48 && !isMinimized {
-                                    scrollDragTracker.anchorY = dy
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                        isMinimized = true
-                                    }
-                                } else if delta > 48 && isMinimized {
-                                    scrollDragTracker.anchorY = dy
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                        isMinimized = false
-                                    }
-                                }
+                    .onChange(of: routeSignature) { _ in
+                        if isMinimized {
+                            let anim: Animation = UIAccessibility.isReduceMotionEnabled
+                                ? .easeOut(duration: 0.16)
+                                : .spring(response: 0.32, dampingFraction: 1.0)
+                            withAnimation(anim) {
+                                isMinimized = false
                             }
-                            .onEnded { _ in
-                                scrollDragTracker.anchorY = 0
-                            }
-                    )
+                        }
+                    }
 
                     // ── Native UIKit Liquid-Glass-Tab-Leiste mit dynamischer Kompakt-Breite (und optional abgetrennter Bubble) ──
                     if showCompactNativeHost {
@@ -310,8 +301,9 @@ public struct MainTabView: View {
                         )
                         .opacity(isKeyboardVisible ? 0.0 : 1.0)
                         .allowsHitTesting(!isKeyboardVisible && !showFullscreenPlayer)
-                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: customTabsRaw)
-                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: separateLastTab)
+                        .transition(.opacity)
+                        .animation(.spring(response: 0.32, dampingFraction: 1.0), value: customTabsRaw)
+                        .animation(.spring(response: 0.32, dampingFraction: 1.0), value: separateLastTab)
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
                         .zIndex(45)
                     }
@@ -457,7 +449,12 @@ public struct MainTabView: View {
                         .offset(y: bottomSafeAreaOverlapY)
                         .opacity(isKeyboardVisible ? 0.0 : 1.0)
                         .allowsHitTesting(!showFullscreenPlayer && !isKeyboardVisible)
-                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: effectiveIsMinimized)
+                        .animation(
+                            UIAccessibility.isReduceMotionEnabled
+                                ? .easeOut(duration: 0.16)
+                                : .spring(response: 0.32, dampingFraction: 1.0),
+                            value: effectiveIsMinimized
+                        )
                         .animation(.easeOut(duration: 0.14), value: isKeyboardVisible)
                     }
                 }
@@ -914,6 +911,247 @@ public struct MainTabView: View {
                 desktopConfiguredRoot(tab: .podcasts, isDesktopMode: isDesktopMode) {
                     PodcastsDiscoverView(serverURL: serverURL)
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Echtzeit UIScrollView Observer (Minimiert Leiste nur bei echt scrollbarem Inhalt, ohne Rubber-Band-Ruckeln)
+private struct TabScrollMinimizeObserver: UIViewRepresentable {
+    let isEnabled: Bool
+    let isMinimized: Bool
+    let routeSignature: String
+    let onSetMinimized: (Bool) -> Void
+
+    func makeUIView(context: Context) -> TabScrollObserverView {
+        let view = TabScrollObserverView()
+        view.isEnabled = isEnabled
+        view.currentMinimized = isMinimized
+        view.onSetMinimized = onSetMinimized
+        return view
+    }
+
+    func updateUIView(_ uiView: TabScrollObserverView, context: Context) {
+        uiView.isEnabled = isEnabled
+        uiView.currentMinimized = isMinimized
+        uiView.onSetMinimized = onSetMinimized
+        if uiView.lastRouteSignature != routeSignature {
+            uiView.lastRouteSignature = routeSignature
+            uiView.scheduleRefreshAfterNavigation()
+        }
+    }
+}
+
+private final class TabScrollObserverView: UIView, UIGestureRecognizerDelegate {
+    var isEnabled: Bool = true
+    var currentMinimized: Bool = false
+    var onSetMinimized: ((Bool) -> Void)?
+    var lastRouteSignature: String = ""
+
+    private var observations: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private var anchorYByScrollView: [ObjectIdentifier: CGFloat] = [:]
+    private weak var panContainerView: UIView?
+    private weak var panRecognizer: UIPanGestureRecognizer?
+    private var lastToggleTimestamp: CFTimeInterval = 0
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        attachContainerPanIfNeeded()
+        scheduleRefreshAfterNavigation()
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        attachContainerPanIfNeeded()
+    }
+
+    deinit {
+        observations.removeAll()
+        if let rec = panRecognizer, let container = panContainerView {
+            container.removeGestureRecognizer(rec)
+        }
+    }
+
+    func scheduleRefreshAfterNavigation() {
+        anchorYByScrollView.removeAll()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.refreshScrollObservers()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.refreshScrollObservers()
+        }
+    }
+
+    private func findActiveRootView() -> UIView? {
+        var responder: UIResponder? = self
+        while let r = responder {
+            if let tc = r as? UITabBarController {
+                return tc.selectedViewController?.view ?? tc.view
+            }
+            responder = r.next
+        }
+        if let root = self.window?.rootViewController {
+            if let tc = findTabBarController(in: root) {
+                return tc.selectedViewController?.view ?? tc.view
+            }
+            return root.view
+        }
+        return nil
+    }
+
+    private func findTabBarController(in vc: UIViewController) -> UITabBarController? {
+        if let tc = vc as? UITabBarController { return tc }
+        for child in vc.children {
+            if let found = findTabBarController(in: child) { return found }
+        }
+        return nil
+    }
+
+    private func attachContainerPanIfNeeded() {
+        guard let targetView = self.window ?? findActiveRootView() else { return }
+        if let existing = panRecognizer, panContainerView === targetView,
+           targetView.gestureRecognizers?.contains(existing) == true {
+            return
+        }
+        if let old = panRecognizer, let oldView = panContainerView {
+            oldView.removeGestureRecognizer(old)
+        }
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleContainerPan(_:)))
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.delaysTouchesEnded = false
+        pan.delegate = self
+        targetView.addGestureRecognizer(pan)
+        panRecognizer = pan
+        panContainerView = targetView
+    }
+
+    @objc private func handleContainerPan(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began {
+            refreshScrollObservers()
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    private func refreshScrollObservers() {
+        attachContainerPanIfNeeded()
+        guard let rootView = findActiveRootView() else { return }
+
+        var visibleVerticalScrollViews: [UIScrollView] = []
+        collectVerticalScrollViews(in: rootView, result: &visibleVerticalScrollViews)
+
+        let activeIds = Set(visibleVerticalScrollViews.map { ObjectIdentifier($0) })
+        for key in Array(observations.keys) where !activeIds.contains(key) {
+            observations.removeValue(forKey: key)
+            anchorYByScrollView.removeValue(forKey: key)
+        }
+
+        for sv in visibleVerticalScrollViews {
+            let oid = ObjectIdentifier(sv)
+            guard observations[oid] == nil else { continue }
+            observations[oid] = sv.observe(\.contentOffset, options: [.new]) { [weak self, weak sv] _, _ in
+                guard let self, let sv else { return }
+                Task { @MainActor in
+                    self.handleOffsetChange(for: sv)
+                }
+            }
+        }
+    }
+
+    private func collectVerticalScrollViews(in view: UIView, result: inout [UIScrollView]) {
+        guard !view.isHidden, view.alpha > 0.05 else { return }
+        if let sv = view as? UIScrollView, !(sv is UITextView) {
+            let looksVertical = sv.bounds.height >= 240
+                && sv.bounds.width >= 200
+                && (sv.contentSize.width <= sv.bounds.width + 4 || sv.alwaysBounceVertical)
+            if looksVertical && sv.window != nil {
+                result.append(sv)
+            }
+        }
+        for sub in view.subviews {
+            collectVerticalScrollViews(in: sub, result: &result)
+        }
+    }
+
+    @MainActor
+    private func handleOffsetChange(for scrollView: UIScrollView) {
+        guard isEnabled else {
+            if currentMinimized {
+                onSetMinimized?(false)
+            }
+            return
+        }
+
+        guard scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating else {
+            return
+        }
+
+        let topInset = scrollView.adjustedContentInset.top
+        let bottomInset = scrollView.adjustedContentInset.bottom
+        let minOffsetY = -topInset
+        let maxOffsetY = max(minOffsetY, scrollView.contentSize.height + bottomInset - scrollView.bounds.height)
+        let scrollableRange = maxOffsetY - minOffsetY
+        let oid = ObjectIdentifier(scrollView)
+
+        // Kurze / nicht-scrollbare Seiten niemals minimieren (verhindert Rubber-Band-Ruckeln!)
+        guard scrollableRange > 64 else {
+            if currentMinimized {
+                currentMinimized = false
+                onSetMinimized?(false)
+            }
+            anchorYByScrollView[oid] = scrollView.contentOffset.y
+            return
+        }
+
+        let y = scrollView.contentOffset.y
+        let offsetFromTop = y - minOffsetY
+        let offsetFromBottom = maxOffsetY - y
+        let now = CACurrentMediaTime()
+
+        // Oberer Rand & Pull-Down (für versteckte .searchable-Suche / Pull-to-Refresh) niemals minimieren
+        if offsetFromTop <= 18 {
+            if currentMinimized && (now - lastToggleTimestamp) > 0.22 {
+                lastToggleTimestamp = now
+                currentMinimized = false
+                onSetMinimized?(false)
+            }
+            anchorYByScrollView[oid] = y
+            return
+        }
+
+        // Unteren Rubber-Band-Bounce ignorieren
+        if offsetFromBottom <= 8 {
+            anchorYByScrollView[oid] = y
+            return
+        }
+
+        guard (now - lastToggleTimestamp) > 0.26 else {
+            return
+        }
+
+        let anchorY = anchorYByScrollView[oid] ?? y
+        let delta = y - anchorY
+
+        if !currentMinimized {
+            if y < anchorY {
+                anchorYByScrollView[oid] = y
+            } else if delta > 44 && offsetFromTop > 48 && scrollView.isDragging {
+                anchorYByScrollView[oid] = y
+                lastToggleTimestamp = now
+                currentMinimized = true
+                onSetMinimized?(true)
+            }
+        } else {
+            if y > anchorY {
+                anchorYByScrollView[oid] = y
+            } else if delta < -36 && scrollView.isDragging {
+                anchorYByScrollView[oid] = y
+                lastToggleTimestamp = now
+                currentMinimized = false
+                onSetMinimized?(false)
             }
         }
     }

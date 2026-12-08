@@ -101,9 +101,15 @@ public struct PlayerBarView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
+            .clipShape(Capsule())
             .contentShape(Capsule())
             .portLiquidGlassCapsule(interactive: true, enabled: useLiquidGlass)
-            .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isInline)
+            .animation(
+                UIAccessibility.isReduceMotionEnabled
+                    ? .easeOut(duration: 0.16)
+                    : .spring(response: 0.32, dampingFraction: 1.0),
+                value: isInline
+            )
         }
     }
 
