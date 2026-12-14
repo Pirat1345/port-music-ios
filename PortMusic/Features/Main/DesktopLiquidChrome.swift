@@ -838,7 +838,7 @@ private struct DesktopLiquidScrubberView: View {
                     text: "-" + formatTime(max(0, player.duration - active)),
                     font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
                     color: UIColor.white.withAlphaComponent(0.55),
-                    alignment: .leading
+                    alignment: .left
                 )
                 .frame(minWidth: 40, alignment: .leading)
             }

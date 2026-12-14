@@ -4,7 +4,7 @@ import UIKit
 /// UIKit digit-by-digit rolling time label modeled after `SGRDigitRoll` from `chroma-1.2.0.ipa`
 /// (`spotifyglass.dylib`): outgoing digits translate away and fade out over 0.25s (Ease-In),
 /// while incoming digits spring into place over 0.45s (damping 0.8).
-final class PortDigitRollView: UIView {
+public final class PortDigitRollView: UIView {
     private var currentText: String = ""
     private var characters: [String] = []
     private var slots: [UILabel] = []
