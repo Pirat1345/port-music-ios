@@ -20,18 +20,18 @@ public final class PortDigitRollView: UIView {
         }
     }
 
-    override init(frame: CGRect) {
+    public override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isAccessibilityElement = true
         accessibilityTraits = .staticText
     }
 
-    required init?(coder: NSCoder) {
+    public required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var intrinsicContentSize: CGSize {
+    public override var intrinsicContentSize: CGSize {
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
         var totalWidth: CGFloat = 0
         for ch in characters {
@@ -93,7 +93,7 @@ public final class PortDigitRollView: UIView {
         slot.center = CGPoint(x: rect.midX, y: rect.midY)
     }
 
-    override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         let targetFrames = frames(for: characters)
         let count = min(slots.count, targetFrames.count)
