@@ -60,6 +60,8 @@
 		0020009780F1D6D496E3653D /* PortShelfHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000975E0169A582660884 /* PortShelfHeader.swift */; };
 		002000980DDC1AECB4D2D8A8 /* PortShelfSkeletonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009856D39973CF54BF31 /* PortShelfSkeletonView.swift */; };
 		0020009984657CEC367045ED /* PortTrackCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00100099A0B7BE60D97F7CD7 /* PortTrackCard.swift */; };
+		002000C1A7B8C9D0E1F2A3B4 /* PortArtistSetShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000C1A7B8C9D0E1F2A3B4 /* PortArtistSetShelfView.swift */; };
+		002000C2B8C9D0E1F2A3B4C5 /* PortCompactTrackColumnsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000C2B8C9D0E1F2A3B4C5 /* PortCompactTrackColumnsView.swift */; };
 		0020009A3F7666C8B1D1E5A3 /* JamView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009A78E3A0CBB14D79FE /* JamView.swift */; };
 		0020009BD169779DDA7DEB4A /* FolderCoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009B621AC0CF8BCCE058 /* FolderCoverView.swift */; };
 		0020009C1C284377C4E39C89 /* LibraryAlbumsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0010009C84F4B6C8155DAC50 /* LibraryAlbumsView.swift */; };
@@ -175,6 +177,8 @@
 		001000975E0169A582660884 /* PortShelfHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PortShelfHeader.swift"; sourceTree = "<group>"; };
 		0010009856D39973CF54BF31 /* PortShelfSkeletonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PortShelfSkeletonView.swift"; sourceTree = "<group>"; };
 		00100099A0B7BE60D97F7CD7 /* PortTrackCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PortTrackCard.swift"; sourceTree = "<group>"; };
+		001000C1A7B8C9D0E1F2A3B4 /* PortArtistSetShelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PortArtistSetShelfView.swift"; sourceTree = "<group>"; };
+		001000C2B8C9D0E1F2A3B4C5 /* PortCompactTrackColumnsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PortCompactTrackColumnsView.swift"; sourceTree = "<group>"; };
 		0010009A78E3A0CBB14D79FE /* JamView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "JamView.swift"; sourceTree = "<group>"; };
 		0010009B621AC0CF8BCCE058 /* FolderCoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FolderCoverView.swift"; sourceTree = "<group>"; };
 		0010009C84F4B6C8155DAC50 /* LibraryAlbumsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryAlbumsView.swift"; sourceTree = "<group>"; };
@@ -383,6 +387,8 @@
 				001000975E0169A582660884 /* PortShelfHeader.swift */,
 				0010009856D39973CF54BF31 /* PortShelfSkeletonView.swift */,
 				00100099A0B7BE60D97F7CD7 /* PortTrackCard.swift */,
+				001000C1A7B8C9D0E1F2A3B4 /* PortArtistSetShelfView.swift */,
+				001000C2B8C9D0E1F2A3B4C5 /* PortCompactTrackColumnsView.swift */,
 			);
 			path = "Components";
 			sourceTree = "<group>";
@@ -690,6 +696,8 @@
 				0020009780F1D6D496E3653D /* PortShelfHeader.swift in Sources */,
 				002000980DDC1AECB4D2D8A8 /* PortShelfSkeletonView.swift in Sources */,
 				0020009984657CEC367045ED /* PortTrackCard.swift in Sources */,
+				002000C1A7B8C9D0E1F2A3B4 /* PortArtistSetShelfView.swift in Sources */,
+				002000C2B8C9D0E1F2A3B4C5 /* PortCompactTrackColumnsView.swift in Sources */,
 				0020009A3F7666C8B1D1E5A3 /* JamView.swift in Sources */,
 				0020009BD169779DDA7DEB4A /* FolderCoverView.swift in Sources */,
 				0020009C1C284377C4E39C89 /* LibraryAlbumsView.swift in Sources */,

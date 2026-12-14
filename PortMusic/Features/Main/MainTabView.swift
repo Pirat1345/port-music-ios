@@ -121,11 +121,13 @@ public struct MainTabView: View {
     @State private var fullscreenInitialSidePanel: FullscreenPlayerView.SidePanelMode = .none
     @State private var measuredTabBarMetrics: MeasuredTabBarMetrics = .zero
     @State private var showUserProfileSheet: Bool = false
+    @State private var showServerManagementSheet: Bool = false
     @State private var showOnboardingSheet: Bool = false
     @State private var checkedOnboardingUserKeys: Set<String> = []
     @State private var isOrderOnlyNavbarSheet: Bool = false
     @State private var isKeyboardVisible: Bool = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var homePath: [AppRoute] = []
     @State private var libraryPath: [AppRoute] = []
     @State private var radioPath: [AppRoute] = []
@@ -459,6 +461,15 @@ public struct MainTabView: View {
                     }
                 }
 
+                // ── Top Verbindungs- / Server-Wechsel-Banner ──
+                if !showFullscreenPlayer && (session.serverUnreachablePromptTrack != nil || session.showReconnectedToast) {
+                    topConnectionBannerOverlay(
+                        topInset: rootGeo.safeAreaInsets.top + floatingTopExtra,
+                        sideInsets: landscapeSideInsets
+                    )
+                    .zIndex(920)
+                }
+
                 // ── Fullscreen Player Modal ──
                 if showFullscreenPlayer {
                     FullscreenPlayerView(
@@ -508,6 +519,21 @@ public struct MainTabView: View {
         .sheet(isPresented: $showUserProfileSheet) {
             SettingsMainView(user: session.currentUser ?? user, serverURL: serverURL, onLogout: onLogout)
         }
+        .sheet(isPresented: $showServerManagementSheet) {
+            NavigationStack {
+                ServerManagementView()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Fertig") {
+                                showServerManagementSheet = false
+                            }
+                            .foregroundColor(.white)
+                        }
+                    }
+            }
+            .preferredColorScheme(.dark)
+            .tint(.white)
+        }
         .sheet(isPresented: $showOnboardingSheet) {
             OnboardingArtistsView(serverURL: serverURL) {
                 showOnboardingSheet = false
@@ -556,9 +582,22 @@ public struct MainTabView: View {
             _ = SystemVolumeManager.shared
             await checkColdStartOnboardingIfNeeded()
         }
+        .onChange(of: scenePhase) { newPhase in
+            session.setAppSceneActive(newPhase == .active)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .portMusicOpenOnboarding)) { _ in
             showUserProfileSheet = false
             showOnboardingSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .portMusicOpenServerSettings)) { _ in
+            showUserProfileSheet = false
+            showServerManagementSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .portMusicNavigateToLocalMusic)) { _ in
+            if currentTabsList.contains(.library) && activeLiquidTab != .library {
+                selectLiquidTab(.library)
+            }
+            pushSidebarRoute(.libraryCategory(category: "Downloads"))
         }
         .onReceive(NotificationCenter.default.publisher(for: .portMusicNavigateToArtist)) { notif in
             guard let rawName = notif.userInfo?["name"] as? String else { return }
@@ -764,6 +803,166 @@ public struct MainTabView: View {
         }
         // Fallback vor erster TabBar-Messung: bündig ~7pt über nativer Tab-Pill (~83pt ab unten auf Face-ID-iPhone)
         return (safeBottom > 0 ? safeBottom + 56 : 64)
+    }
+
+    private var activeServerHostDisplay: String {
+        let raw = (session.serverURL ?? serverURL).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "aktuellen Server" }
+        if let parsed = URL(string: raw), let host = parsed.host, !host.isEmpty {
+            if let port = parsed.port {
+                return "\(host):\(port)"
+            }
+            return host
+        }
+        return raw
+    }
+
+    @ViewBuilder
+    private func topConnectionBannerOverlay(
+        topInset: CGFloat,
+        sideInsets: (leading: CGFloat, trailing: CGFloat)
+    ) -> some View {
+        VStack(spacing: 0) {
+            if let promptedTrack = session.serverUnreachablePromptTrack {
+                let isManualPolicy = !session.allowsOnlineRequests
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: isManualPolicy ? "wifi.slash" : "exclamationmark.icloud.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(Color(hex: "#ff9f0a"))
+                            .padding(.top, 2)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(isManualPolicy ? "Offline-Modus aktiv" : "Server nicht erreichbar")
+                                .font(.system(size: 14.5, weight: .bold))
+                                .foregroundColor(.white)
+
+                            Text(
+                                isManualPolicy
+                                    ? "„\(promptedTrack.title)“ ist nicht lokal gespeichert."
+                                    : "Der Server (\(activeServerHostDisplay)) antwortet nicht. Server wechseln oder mit lokaler Musik weitermachen?"
+                            )
+                            .font(.system(size: 12.5))
+                            .foregroundColor(Color.white.opacity(0.75))
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button(action: {
+                            session.dismissUnreachableBanner()
+                        }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(Color.white.opacity(0.60))
+                                .padding(6)
+                                .background(Color.white.opacity(0.10))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+
+                    HStack(spacing: 8) {
+                        if isManualPolicy {
+                            Button(action: {
+                                if session.isManualOfflineMode {
+                                    session.setManualOfflineMode(false)
+                                } else {
+                                    session.dismissUnreachableBanner()
+                                    showUserProfileSheet = true
+                                }
+                            }) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "wifi")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(session.isManualOfflineMode ? "Online gehen" : "Netzwerk prüfen")
+                                }
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.white)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        } else {
+                            Button(action: {
+                                session.openServerSwitcherFromUnreachablePrompt()
+                            }) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "server.rack")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text("Server wechseln")
+                                }
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.white)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
+
+                        Button(action: {
+                            session.dismissUnreachablePromptForLocalMusic()
+                        }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Lokale Musik")
+                            }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+
+                        Spacer()
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(.ultraThinMaterial)
+                .background(Color(hex: "#141416").opacity(0.86))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.45), radius: 16, y: 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if session.showReconnectedToast {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(Color(hex: "#30d158"))
+                    Text("Server wieder verbunden")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+                .background(Color(hex: "#141416").opacity(0.86))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(Color(hex: "#30d158").opacity(0.35), lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            Spacer()
+        }
+        .padding(.top, max(8, topInset + 4))
+        .padding(.leading, max(16, sideInsets.leading))
+        .padding(.trailing, max(16, sideInsets.trailing))
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.spring(response: 0.30, dampingFraction: 0.88), value: session.serverUnreachablePromptTrack?.id)
+        .animation(.spring(response: 0.30, dampingFraction: 0.88), value: session.showReconnectedToast)
     }
 
     private func popTabToRoot(_ tab: LiquidTabID) {

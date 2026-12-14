@@ -546,7 +546,8 @@ public final class AudioPlayerManager: ObservableObject {
     // MARK: - Playback Control API
     private func resolveOfflineCandidate(
         requested: Track,
-        contextQueue: [Track]
+        contextQueue: [Track],
+        allowSubstitute: Bool
     ) -> (track: Track, queue: [Track])? {
         guard SessionManager.shared.isOfflineMode else {
             return (requested, contextQueue)
@@ -557,7 +558,13 @@ public final class AudioPlayerManager: ObservableObject {
             return (requested, contextQueue)
         }
 
-        // Offline: wenn gewuenschter Song nicht heruntergeladen ist, automatisch auf naechsten geladenen Song springen
+        // Expliziter Nutzer-Tipp auf einen nicht lokal gespeicherten Song:
+        // Niemals still einen zufälligen Offline-Track starten, sondern Banner anzeigen.
+        guard allowSubstitute else {
+            return nil
+        }
+
+        // Offline-Auto-Skip innerhalb einer lokal spielbaren Queue
         let candidatePool: [Track]
         if contextQueue.count > 1 {
             candidatePool = contextQueue
@@ -718,7 +725,8 @@ public final class AudioPlayerManager: ObservableObject {
         isQualityRetry: Bool,
         sourceContext: String? = nil,
         queueId: String? = nil,
-        preferredQueueIndex: Int? = nil
+        preferredQueueIndex: Int? = nil,
+        allowOfflineSubstitute: Bool = false
     ) {
         ensureAudioSessionActive()
         if let sUrl = serverURL, !sUrl.isEmpty {
@@ -750,10 +758,17 @@ public final class AudioPlayerManager: ObservableObject {
         let effectiveServerURL = (serverURL != nil && !serverURL!.isEmpty) ? serverURL! : (self.currentServerURL ?? SessionManager.shared.serverURL ?? "")
         let token = SessionManager.shared.currentToken
 
-        guard let resolvedOffline = resolveOfflineCandidate(requested: track, contextQueue: contextQueue) else {
-            self.isPlayingOffline = false
+        guard let resolvedOffline = resolveOfflineCandidate(
+            requested: track,
+            contextQueue: contextQueue,
+            allowSubstitute: allowOfflineSubstitute
+        ) else {
             self.isBuffering = false
-            self.isPlaying = false
+            if self.currentTrack == nil {
+                self.isPlayingOffline = false
+                self.isPlaying = false
+            }
+            SessionManager.shared.notifyUnreachableOnlineTrackTap(track)
             return
         }
         let track = resolvedOffline.track
@@ -1995,7 +2010,22 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func handlePlaybackFailure(failedTrack: Track, error: Error?) {
-        // 1. Einmaliger AAC/MP4-Codec-Fallback (quality=low), falls High-Quality auf älterem Server WebM geliefert hat
+        // 1. Verbindungsfehler sofort erkennen (kein unnötiger quality=low-Retry und kein stummer Offline-Sprung)
+        if !isPlayingOffline && isConnectionFailureError(error) {
+            let isLocalPlayable = !failedTrack.isLive && localPlaybackFileURL(for: failedTrack.id) != nil
+            SessionManager.shared.reportSuspectedConnectionFailure(
+                error,
+                failedTrack: isLocalPlayable ? nil : failedTrack
+            )
+            if !isLocalPlayable {
+                self.isPlaying = false
+                self.isBuffering = false
+                self.updateNowPlayingInfo()
+                return
+            }
+        }
+
+        // 2. Einmaliger AAC/MP4-Codec-Fallback (quality=low), falls High-Quality auf älterem Server WebM geliefert hat
         if !isPlayingOffline && !failedTrack.isLive && !SessionManager.shared.isOfflineMode && !didAttemptQualityFallbackForCurrentTrack {
             let resumePos = currentTime
             startPlayback(
@@ -2007,11 +2037,6 @@ public final class AudioPlayerManager: ObservableObject {
                 isQualityRetry: true
             )
             return
-        }
-
-        // 2. Bei aktiver Netzwerkverbindung nicht blind in den Offline-Modus wechseln
-        if !isPlayingOffline && isConnectionFailureError(error) {
-            SessionManager.shared.reportSuspectedConnectionFailure(error)
         }
 
         // 3. Benutzer-Einstellung "Defekte Songs überspringen" ("playback_skip_timeout") respektieren:
@@ -2417,18 +2442,21 @@ public final class AudioPlayerManager: ObservableObject {
 
     private func isConnectionFailureError(_ error: Error?) -> Bool {
         guard let nsErr = error as NSError? else { return false }
-        if nsErr.domain == NSURLErrorDomain {
-            let offlineCodes: Set<Int> = [
-                NSURLErrorNotConnectedToInternet,
-                NSURLErrorNetworkConnectionLost,
-                NSURLErrorTimedOut,
-                NSURLErrorCannotConnectToHost,
-                NSURLErrorCannotFindHost,
-                NSURLErrorDNSLookupFailed,
-                NSURLErrorDataNotAllowed,
-                NSURLErrorInternationalRoamingOff
-            ]
-            return offlineCodes.contains(nsErr.code)
+        let offlineCodes: Set<Int> = [
+            NSURLErrorNotConnectedToInternet,
+            NSURLErrorNetworkConnectionLost,
+            NSURLErrorTimedOut,
+            NSURLErrorCannotConnectToHost,
+            NSURLErrorCannotFindHost,
+            NSURLErrorDNSLookupFailed,
+            NSURLErrorDataNotAllowed,
+            NSURLErrorInternationalRoamingOff
+        ]
+        if nsErr.domain == NSURLErrorDomain, offlineCodes.contains(nsErr.code) {
+            return true
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isConnectionFailureError(underlying)
         }
         return false
     }

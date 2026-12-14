@@ -7,6 +7,8 @@ public extension Notification.Name {
     static let portMusicNavigateToArtist = Notification.Name("portMusicNavigateToArtist")
     static let portMusicOpenOnboarding = Notification.Name("portMusicOpenOnboarding")
     static let portMusicSmartMixesUpdated = Notification.Name("portMusicSmartMixesUpdated")
+    static let portMusicOpenServerSettings = Notification.Name("portMusicOpenServerSettings")
+    static let portMusicNavigateToLocalMusic = Notification.Name("portMusicNavigateToLocalMusic")
 }
 
 @MainActor
@@ -39,6 +41,11 @@ public final class SessionManager: ObservableObject {
     @Published public private(set) var networkStatusRaw: String = "wird geprüft"
     @Published public private(set) var lastNetworkUpdate: Date = Date()
 
+    @Published public private(set) var isServerUnreachable: Bool = false
+    @Published public var serverUnreachablePromptTrack: Track? = nil
+    @Published public private(set) var isLocalFallbackModeActive: Bool = false
+    @Published public private(set) var showReconnectedToast: Bool = false
+
     public var allowsOnlineRequests: Bool {
         !isManualOfflineMode
             && isPathSatisfied
@@ -67,6 +74,10 @@ public final class SessionManager: ObservableObject {
     private var inFlightAuthCheckTask: Task<UserProfile, Error>?
     private var lastVerifiedAuthAt: Date?
     private var inFlightOnlineSyncTask: Task<Void, Never>?
+    private var reachabilityProbeTask: Task<Void, Never>?
+    private var reconnectedToastTask: Task<Void, Never>?
+    private var pendingTrackRequestedAt: Date?
+    private var isAppSceneActive: Bool = true
 
     public var currentToken: String? {
         if let kc = KeychainHelper.shared.getToken(), !kc.isEmpty {
@@ -201,6 +212,8 @@ public final class SessionManager: ObservableObject {
             if !self.isOfflineMode {
                 self.isOfflineMode = true
             }
+            self.isServerUnreachable = false
+            self.stopServerReachabilityProbe()
             performHardNetworkCut()
             return
         }
@@ -271,6 +284,8 @@ public final class SessionManager: ObservableObject {
                 if !self.allowsOnlineRequests {
                     self.lastPolicyBlocked = true
                     self.isOfflineMode = true
+                    self.isServerUnreachable = false
+                    self.stopServerReachabilityProbe()
                     self.performHardNetworkCut()
                 } else {
                     let wasBlocked = self.lastPolicyBlocked
@@ -345,8 +360,10 @@ public final class SessionManager: ObservableObject {
             }
             self.currentUser = profile
             self.isAuthenticated = true
+            let wasOfflineOrUnreachable = self.isOfflineMode || self.isServerUnreachable
             self.isOfflineMode = false
             cacheUserProfile(profile)
+            handleRecoveredReachability(wasUnreachable: wasOfflineOrUnreachable)
             await handleOnlineSyncAfterReconnect(serverURL: storedURL, token: token)
         } catch let error as AuthError {
             guard !Task.isCancelled,
@@ -363,10 +380,15 @@ public final class SessionManager: ObservableObject {
                 self.currentUser = nil
                 self.isAuthenticated = false
                 self.isOfflineMode = false
+                self.isServerUnreachable = false
+                self.stopServerReachabilityProbe()
             case .networkError, .serverError, .tooManyAttempts, .invalidCode, .captchaRequired, .unknown:
                 // Server nicht erreichbar / anderes WLAN / kein Internet -> Eingeloggt im Offline-Modus bleiben
                 self.isOfflineMode = true
                 self.isAuthenticated = true
+                if self.allowsOnlineRequests {
+                    self.markServerUnreachableAndProbe()
+                }
             }
         } catch {
             guard !Task.isCancelled,
@@ -377,6 +399,9 @@ public final class SessionManager: ObservableObject {
             // Transportfehler -> Konto behalten, Offline-Modus aktivieren
             self.isOfflineMode = true
             self.isAuthenticated = true
+            if self.allowsOnlineRequests {
+                self.markServerUnreachableAndProbe()
+            }
         }
     }
 
@@ -384,6 +409,8 @@ public final class SessionManager: ObservableObject {
     public func retryConnection() async -> Bool {
         guard allowsOnlineRequests else {
             self.isOfflineMode = true
+            self.isServerUnreachable = false
+            self.stopServerReachabilityProbe()
             return false
         }
         guard !isProbingReconnect,
@@ -404,13 +431,16 @@ public final class SessionManager: ObservableObject {
             }
             guard allowsOnlineRequests else {
                 self.isOfflineMode = true
+                self.isServerUnreachable = false
+                self.stopServerReachabilityProbe()
                 return false
             }
-            let wasOffline = self.isOfflineMode
+            let wasOffline = self.isOfflineMode || self.isServerUnreachable
             self.currentUser = profile
             self.isAuthenticated = true
             self.isOfflineMode = false
             cacheUserProfile(profile)
+            handleRecoveredReachability(wasUnreachable: wasOffline)
             await handleOnlineSyncAfterReconnect(serverURL: storedURL, token: token)
             guard !Task.isCancelled, self.isAuthenticated else { return false }
             if wasOffline {
@@ -430,6 +460,9 @@ public final class SessionManager: ObservableObject {
                 return false
             default:
                 self.isOfflineMode = true
+                if self.allowsOnlineRequests {
+                    self.markServerUnreachableAndProbe()
+                }
                 return false
             }
         } catch {
@@ -440,6 +473,9 @@ public final class SessionManager: ObservableObject {
                 return false
             }
             self.isOfflineMode = true
+            if self.allowsOnlineRequests {
+                self.markServerUnreachableAndProbe()
+            }
             return false
         }
     }
@@ -503,13 +539,152 @@ public final class SessionManager: ObservableObject {
             let becameOnline = (self.isOfflineMode == true && effectiveOffline == false)
             self.isOfflineMode = effectiveOffline
             if effectiveOffline {
+                if allowsOnlineRequests && isAuthenticated {
+                    markServerUnreachableAndProbe()
+                } else {
+                    isServerUnreachable = false
+                    stopServerReachabilityProbe()
+                }
                 performHardNetworkCut()
             } else if becameOnline, let url = serverURL, let tok = currentToken, !url.isEmpty, !tok.isEmpty {
+                handleRecoveredReachability(wasUnreachable: true)
                 Task {
                     await handleOnlineSyncAfterReconnect(serverURL: url, token: tok)
                     NotificationCenter.default.post(name: .portMusicDidReconnect, object: nil)
                 }
             }
+        }
+    }
+
+    public func setAppSceneActive(_ active: Bool) {
+        self.isAppSceneActive = active
+        if active && isServerUnreachable && allowsOnlineRequests && isAuthenticated {
+            startServerReachabilityProbeIfNeeded()
+            Task { @MainActor [weak self] in
+                _ = await self?.retryConnection()
+            }
+        }
+    }
+
+    public func notifyUnreachableOnlineTrackTap(_ track: Track) {
+        self.isLocalFallbackModeActive = false
+        self.serverUnreachablePromptTrack = track
+        self.pendingTrackRequestedAt = Date()
+        if allowsOnlineRequests && isAuthenticated {
+            self.isOfflineMode = true
+            markServerUnreachableAndProbe()
+            Task { @MainActor [weak self] in
+                _ = await self?.retryConnection()
+            }
+        }
+    }
+
+    public func dismissUnreachablePromptForLocalMusic() {
+        self.isLocalFallbackModeActive = true
+        self.serverUnreachablePromptTrack = nil
+        self.pendingTrackRequestedAt = nil
+        NotificationCenter.default.post(name: .portMusicNavigateToLocalMusic, object: nil)
+    }
+
+    public func openServerSwitcherFromUnreachablePrompt() {
+        self.serverUnreachablePromptTrack = nil
+        self.pendingTrackRequestedAt = nil
+        NotificationCenter.default.post(name: .portMusicOpenServerSettings, object: nil)
+    }
+
+    public func dismissUnreachableBanner() {
+        self.serverUnreachablePromptTrack = nil
+        self.pendingTrackRequestedAt = nil
+    }
+
+    private func markServerUnreachableAndProbe() {
+        guard allowsOnlineRequests, isAuthenticated else {
+            isServerUnreachable = false
+            stopServerReachabilityProbe()
+            return
+        }
+        if !isServerUnreachable {
+            isServerUnreachable = true
+        }
+        startServerReachabilityProbeIfNeeded()
+    }
+
+    private func stopServerReachabilityProbe() {
+        reachabilityProbeTask?.cancel()
+        reachabilityProbeTask = nil
+    }
+
+    private func startServerReachabilityProbeIfNeeded() {
+        guard reachabilityProbeTask == nil,
+              allowsOnlineRequests,
+              isAuthenticated,
+              isOfflineMode else {
+            return
+        }
+        reachabilityProbeTask = Task { @MainActor [weak self] in
+            var attempt = 0
+            let intervalsSeconds: [UInt64] = [6, 8, 12, 18, 25, 30]
+            while !Task.isCancelled {
+                guard let self,
+                      self.isAuthenticated,
+                      self.isOfflineMode,
+                      self.allowsOnlineRequests else {
+                    break
+                }
+                let waitSec = intervalsSeconds[min(attempt, intervalsSeconds.count - 1)]
+                try? await Task.sleep(nanoseconds: waitSec * 1_000_000_000)
+                if Task.isCancelled { break }
+                guard self.isAuthenticated, self.isOfflineMode, self.allowsOnlineRequests else {
+                    break
+                }
+                guard self.isAppSceneActive else {
+                    attempt = min(attempt + 1, intervalsSeconds.count - 1)
+                    continue
+                }
+                let ok = await self.retryConnection()
+                if ok {
+                    break
+                }
+                attempt += 1
+            }
+            self?.reachabilityProbeTask = nil
+        }
+    }
+
+    private func handleRecoveredReachability(wasUnreachable: Bool) {
+        stopServerReachabilityProbe()
+        let pendingTrack: Track? = {
+            guard let t = serverUnreachablePromptTrack,
+                  let requestedAt = pendingTrackRequestedAt,
+                  Date().timeIntervalSince(requestedAt) <= 25.0 else {
+                return nil
+            }
+            return t
+        }()
+        let wasLocalFallback = isLocalFallbackModeActive
+        isServerUnreachable = false
+        isLocalFallbackModeActive = false
+        serverUnreachablePromptTrack = nil
+        pendingTrackRequestedAt = nil
+
+        if wasUnreachable {
+            reconnectedToastTask?.cancel()
+            showReconnectedToast = true
+            reconnectedToastTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard !Task.isCancelled else { return }
+                self?.showReconnectedToast = false
+            }
+        }
+
+        if let trackToResume = pendingTrack, !wasLocalFallback, !AudioPlayerManager.shared.isPlaying {
+            let srv = self.serverURL
+            AudioPlayerManager.shared.play(
+                track: trackToResume,
+                from: [],
+                serverURL: srv,
+                sourceContext: "reconnect_resume"
+            )
         }
     }
 
@@ -521,9 +696,13 @@ public final class SessionManager: ObservableObject {
 
     /// Vermeidet falschen Offline-Modus bei abgebrochenen Tasks oder einzelnen fehlerhaften Streams,
     /// solange iOS noch aktive Netzwerkverbindung meldet — prüft stattdessen zuerst /api/auth/check.
-    public func reportSuspectedConnectionFailure(_ error: Error? = nil) {
+    public func reportSuspectedConnectionFailure(_ error: Error? = nil, failedTrack: Track? = nil) {
         if let err = error, Self.isCancellationError(err) {
             return
+        }
+        if let tr = failedTrack, !tr.isLive {
+            self.serverUnreachablePromptTrack = tr
+            self.pendingTrackRequestedAt = Date()
         }
         if !allowsOnlineRequests {
             setOfflineMode(true)
@@ -579,12 +758,26 @@ public final class SessionManager: ObservableObject {
         self.currentUser = user
         self.isAuthenticated = true
         self.isOfflineMode = false
+        self.isServerUnreachable = false
+        self.isLocalFallbackModeActive = false
+        self.serverUnreachablePromptTrack = nil
+        self.pendingTrackRequestedAt = nil
+        self.stopServerReachabilityProbe()
         self.isRestoringSession = false
     }
 
     public func logout(revokeOnServer: Bool = true) {
         let oldToken = KeychainHelper.shared.getToken()
         let oldServer = self.serverURL
+
+        stopServerReachabilityProbe()
+        reconnectedToastTask?.cancel()
+        reconnectedToastTask = nil
+        self.isServerUnreachable = false
+        self.isLocalFallbackModeActive = false
+        self.serverUnreachablePromptTrack = nil
+        self.pendingTrackRequestedAt = nil
+        self.showReconnectedToast = false
 
         KeychainHelper.shared.deleteToken()
         if let srv = oldServer, !srv.isEmpty {

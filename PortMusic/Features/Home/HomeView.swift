@@ -23,6 +23,7 @@ public struct HomeView: View {
         let spotlightArtist: String?
         let spotlightTracks: [Track]
         let radarTracks: [Track]
+        let artistSets: [HomeArtistSet]?
     }
     private static let snapshotIOQueue = DispatchQueue(label: "com.portmusic.home.snapshot", qos: .userInitiated)
 
@@ -38,6 +39,7 @@ public struct HomeView: View {
     @State private var userPlaylists: [DiscoveryPlaylist] = []
     @State private var recommendedTracks: [Track] = []
     @State private var topArtistSpotlight: (name: String, tracks: [Track])? = nil
+    @State private var artistSets: [HomeArtistSet] = []
     @State private var radarTracks: [Track] = []
 
     @State private var isLoading: Bool = true
@@ -184,6 +186,11 @@ public struct HomeView: View {
 
     @ViewBuilder
     private func discoveryShelvesContent(deduplicated: DeduplicatedResult, rawData: DiscoveryHomeResponse) -> some View {
+        // Offline-/Server-Statusleiste falls Startseite aus lokalem Snapshot gezeigt wird
+        if sessionManager.isServerUnreachable && !sessionManager.isLocalFallbackModeActive {
+            homeServerStatusBanner
+        }
+
         // 0. Schnellzugriff (Lieblingssongs + Eigene Playlists)
         if !userFavorites.isEmpty || !userPlaylists.isEmpty {
             quickAccessGridSection
@@ -214,6 +221,11 @@ public struct HomeView: View {
         // 3. Mehr von <Top-Künstler> (Artist Deep Cuts Spotlight wie im Web)
         if let spotlight = topArtistSpotlight, !deduplicated.deepCuts.isEmpty {
             shelfDeepCuts(artistName: spotlight.name, tracks: deduplicated.deepCuts, allDiscovery: rawData)
+        }
+
+        // 3a. Künstler-Sets (Profilbild + Name + direkte Song-Sets mehrerer Lieblingskünstler)
+        if !artistSets.isEmpty {
+            shelfArtistSets(sets: artistSets, allDiscovery: rawData)
         }
 
         // 4. Frisch erschienen (Release Radar aus Top-Künstlern & Neuheiten)
@@ -597,8 +609,7 @@ public struct HomeView: View {
                         playTrackWithFullQueue(
                             pick.toTrack(),
                             discovery: allDiscovery,
-                            sourceContext: "home_top_picks",
-                            queueId: "home-top-picks"
+                            sourceContext: "home_top_picks"
                         )
                     }
                 }
@@ -632,8 +643,7 @@ public struct HomeView: View {
                         playTrackWithFullQueue(
                             track,
                             discovery: allDiscovery,
-                            sourceContext: "home_recent",
-                            queueId: "home-recent"
+                            sourceContext: "home_recent"
                         )
                     }
                 }
@@ -658,24 +668,55 @@ public struct HomeView: View {
     }
 
     private func personalShelfFallbackTitle(for shelf: DeduplicatedPersonalShelf) -> String {
-        if !shelf.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return shelf.title
-        }
-        switch shelf.kind {
-        case "genre":
-            if let g = shelf.genre, !g.isEmpty {
+        let normKind = shelf.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normTitle = shelf.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if normKind == "genre" {
+            let g = (shelf.genre?.isEmpty == false ? shelf.genre! : shelf.title)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !g.isEmpty {
                 return "Dein \(g)-Mix"
             }
             return "Dein Genre-Mix"
-        case "cooccurrence":
-            return "Ähnlich wie deine Favoriten"
-        case "rediscover":
-            return "Wiederentdecken"
-        case "recent_favorites":
-            return "Zuletzt oft gehört"
-        default:
-            return "Für dich zusammengestellt"
         }
+        if normKind == "cooccurrence" || normTitle == "similar_favorites" {
+            return "Ähnlich wie deine Favoriten"
+        }
+        if normKind == "rediscover" || normTitle == "rediscover" {
+            return "Wiederentdecken"
+        }
+        if normKind == "recent_favorites" || normTitle == "recent_favorites_30d" {
+            return "Zuletzt oft gehört"
+        }
+
+        let cleanTitle = shelf.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty {
+            return cleanTitle
+        }
+        return "Für dich zusammengestellt"
+    }
+
+    private func personalShelfSubtitle(for shelf: DeduplicatedPersonalShelf) -> String? {
+        let cleanSub = shelf.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSub.isEmpty {
+            return cleanSub
+        }
+        let normKind = shelf.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normTitle = shelf.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if normKind == "genre" {
+            return "Personalisiert aus deinem Hörverlauf"
+        }
+        if normKind == "cooccurrence" || normTitle == "similar_favorites" {
+            return "Entdeckungen passend zu Künstlern, die du oft gemeinsam hörst"
+        }
+        if normKind == "rediscover" || normTitle == "rediscover" {
+            return "Lange nicht gehört – Songs aus deinen früheren Favoriten"
+        }
+        if normKind == "recent_favorites" || normTitle == "recent_favorites_30d" {
+            return "Deine meistgehörten Titel der letzten 30 Tage"
+        }
+        return nil
     }
 
     private func personalShelfSourceContext(for kind: String) -> String {
@@ -805,7 +846,7 @@ public struct HomeView: View {
                 iconName: personalShelfIcon(for: shelf.kind),
                 iconColor: .white,
                 title: personalShelfFallbackTitle(for: shelf),
-                subtitle: shelf.subtitle.isEmpty ? nil : shelf.subtitle
+                subtitle: personalShelfSubtitle(for: shelf)
             )
             .padding(.horizontal, 20)
 
@@ -823,8 +864,7 @@ public struct HomeView: View {
                         playTrackWithFullQueue(
                             track,
                             discovery: allDiscovery,
-                            sourceContext: personalShelfSourceContext(for: shelf.kind),
-                            queueId: "home-\(shelf.id)"
+                            sourceContext: personalShelfSourceContext(for: shelf.kind)
                         )
                     }
                 }
@@ -838,8 +878,10 @@ public struct HomeView: View {
             PortShelfHeader(
                 iconName: "opticaldisc",
                 iconColor: .white,
-                title: "Mehr von \(artistName)",
-                subtitle: "Weitere Titel und Favoriten von \(artistName)",
+                title: artistName,
+                subtitle: "Weitere Titel und Highlights",
+                eyebrow: "Mehr von",
+                accentTitleFont: true,
                 seeAllTitle: "Alle anzeigen",
                 seeAllRoute: .artist(name: artistName, coverUrl: nil)
             )
@@ -859,13 +901,94 @@ public struct HomeView: View {
                         playTrackWithFullQueue(
                             track,
                             discovery: allDiscovery,
-                            sourceContext: "home_deep_cuts",
-                            queueId: "home-deep-cuts"
+                            sourceContext: "home_deep_cuts"
                         )
                     }
                 }
             }
         }
+    }
+
+    // MARK: - Shelf 3a: Künstler-Sets (Profilbild + Name + 4 Titel pro Künstler)
+    private func shelfArtistSets(sets: [HomeArtistSet], allDiscovery: DiscoveryHomeResponse) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PortShelfHeader(
+                iconName: "person.2.wave.2.fill",
+                iconColor: .white,
+                title: "Künstler-Sets für dich",
+                subtitle: "Profil, Topsongs & Direktstart"
+            )
+            .padding(.horizontal, 20)
+
+            PortArtistSetShelfView(
+                sets: sets,
+                serverURL: serverURL,
+                activeTrackId: playerPresence.activeTrackId,
+                isPlaying: playerPresence.isPlaying
+            ) { selectedTrack, artistSet in
+                var queueTracks = [selectedTrack] + artistSet.tracks.filter { $0.id != selectedTrack.id }
+                let discoveryMix = makeDiscoveryQueue(targetTrack: selectedTrack, discovery: allDiscovery)
+                let existingIds = Set(queueTracks.map(\.id))
+                queueTracks.append(contentsOf: discoveryMix.filter { !existingIds.contains($0.id) })
+                player.play(
+                    track: selectedTrack,
+                    from: Array(queueTracks.prefix(40)),
+                    serverURL: serverURL,
+                    sourceContext: "home_artist_set",
+                    queueId: nil
+                )
+                player.seedRecommendationsAfterCurrentTrack(selectedTrack, serverURL: serverURL)
+            }
+        }
+    }
+
+    private var homeServerStatusBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.icloud.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(Color(hex: "#ff9f0a"))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Server nicht erreichbar")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(.white)
+                Text("Zwischengespeicherte Startseite · Verbindung wird im Hintergrund geprüft")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Color.white.opacity(0.65))
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 6)
+
+            Button("Server") {
+                sessionManager.openServerSwitcherFromUnreachablePrompt()
+            }
+            .font(.system(size: 11.5, weight: .bold))
+            .foregroundColor(.black)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.white)
+            .clipShape(Capsule())
+
+            Button("Lokal") {
+                sessionManager.dismissUnreachablePromptForLocalMusic()
+            }
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.14))
+            .clipShape(Capsule())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        .padding(.horizontal, 20)
     }
 
     // MARK: - Shelf 4: Frisch erschienen (Release Radar)
@@ -893,8 +1016,7 @@ public struct HomeView: View {
                         playTrackWithFullQueue(
                             track,
                             discovery: allDiscovery,
-                            sourceContext: "home_release_radar",
-                            queueId: "home-release-radar"
+                            sourceContext: "home_release_radar"
                         )
                     }
                 }
@@ -902,7 +1024,7 @@ public struct HomeView: View {
         }
     }
 
-    // MARK: - Shelf 5: Für dich empfohlen
+    // MARK: - Shelf 5: Für dich empfohlen (Kompaktes Cover-links-Layout)
     private func shelfForYou(tracks: [Track], allDiscovery: DiscoveryHomeResponse) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             PortShelfHeader(
@@ -913,25 +1035,19 @@ public struct HomeView: View {
             )
             .padding(.horizontal, 20)
 
-            PortShelfContainer {
-                ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
-                    PortTrackCard(
-                        title: track.title,
-                        subtitle: track.artist,
-                        coverUrl: track.coverUrl,
-                        serverURL: serverURL,
-                        isPlaying: isCurrentPlaying,
-                        trackId: track.id
-                    ) {
-                        playTrackWithFullQueue(
-                            track,
-                            discovery: allDiscovery,
-                            sourceContext: "home_for_you",
-                            queueId: "home-for-you"
-                        )
-                    }
-                }
+            PortCompactTrackColumnsView(
+                tracks: Array(tracks.prefix(16)),
+                serverURL: serverURL,
+                activeTrackId: playerPresence.activeTrackId,
+                isPlaying: playerPresence.isPlaying,
+                rowsPerColumn: 4,
+                showRankNumbers: false
+            ) { track in
+                playTrackWithFullQueue(
+                    track,
+                    discovery: allDiscovery,
+                    sourceContext: "home_for_you"
+                )
             }
         }
     }
@@ -961,8 +1077,7 @@ public struct HomeView: View {
                         playTrackWithFullQueue(
                             track,
                             discovery: allDiscovery,
-                            sourceContext: "home_trending",
-                            queueId: "home-trending"
+                            sourceContext: "home_trending"
                         )
                     }
                 }
@@ -1081,8 +1196,7 @@ public struct HomeView: View {
                                         playTrackWithFullQueue(
                                             safeFallback,
                                             discovery: allDiscovery,
-                                            sourceContext: "home_new_drops",
-                                            queueId: "home-new-drops"
+                                            sourceContext: "home_new_drops"
                                         )
                                     }
                                 }
@@ -1095,7 +1209,7 @@ public struct HomeView: View {
         }
     }
 
-    // MARK: - Shelf 9: Top Hits heute (mit Rang-Badge)
+    // MARK: - Shelf 9: Top Hits heute (Kompaktes Rank-Spaltenlayout)
     private func shelfTopHits(tracks: [DiscoveryChartTrack], allDiscovery: DiscoveryHomeResponse) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             PortShelfHeader(
@@ -1106,28 +1220,19 @@ public struct HomeView: View {
             )
             .padding(.horizontal, 20)
 
-            PortShelfContainer {
-                ForEach(Array(tracks.prefix(16).enumerated()), id: \.element.id) { index, item in
-                    let track = item.toTrack()
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
-                    let rankNum = item.rank ?? (index + 1)
-                    PortTrackCard(
-                        title: track.title,
-                        subtitle: track.artist,
-                        coverUrl: track.coverUrl,
-                        serverURL: serverURL,
-                        rank: rankNum,
-                        isPlaying: isCurrentPlaying,
-                        trackId: track.id
-                    ) {
-                        playTrackWithFullQueue(
-                            track,
-                            discovery: allDiscovery,
-                            sourceContext: "home_top_hits",
-                            queueId: "home-top-hits"
-                        )
-                    }
-                }
+            PortCompactTrackColumnsView(
+                tracks: Array(tracks.prefix(16).map { $0.toTrack() }),
+                serverURL: serverURL,
+                activeTrackId: playerPresence.activeTrackId,
+                isPlaying: playerPresence.isPlaying,
+                rowsPerColumn: 4,
+                showRankNumbers: true
+            ) { track in
+                playTrackWithFullQueue(
+                    track,
+                    discovery: allDiscovery,
+                    sourceContext: "home_top_hits"
+                )
             }
         }
     }
@@ -1160,8 +1265,7 @@ public struct HomeView: View {
                         playTrackWithFullQueue(
                             track,
                             discovery: allDiscovery,
-                            sourceContext: "home_top_100",
-                            queueId: "home-top-100"
+                            sourceContext: "home_top_100"
                         )
                     }
                 }
@@ -1753,7 +1857,7 @@ public struct HomeView: View {
         _ targetTrack: Track,
         discovery: DiscoveryHomeResponse,
         sourceContext: String = "home_discovery",
-        queueId: String = "home-shelf"
+        queueId: String? = nil
     ) {
         var resolvedTrack = targetTrack
         if resolvedTrack.durationSeconds <= 0 {
@@ -1913,6 +2017,7 @@ public struct HomeView: View {
                 playlists: plsRes,
                 recommended: self.recommendedTracks,
                 spotlight: self.topArtistSpotlight,
+                artistSets: self.artistSets,
                 radar: self.radarTracks
             )
         } else {
@@ -1956,7 +2061,10 @@ public struct HomeView: View {
             ?? favorites.randomElement()
             ?? discovery.trendingEverywhere?.randomElement()?.toTrack()
         let currentYear = Calendar.current.component(.year, from: Date())
-        let targetArtists = Array(topArtists.prefix(3).enumerated())
+        let resolvedArtistNames: [String] = !topArtists.isEmpty
+            ? topArtists
+            : (discovery.trendingArtists ?? []).map(\.name)
+        let targetArtists = Array(resolvedArtistNames.prefix(4).enumerated())
 
         async let recTask: [Track] = {
             guard let seed = seedTrack else { return [] }
@@ -1998,13 +2106,25 @@ public struct HomeView: View {
         }()
 
         var spotlightResult: (name: String, tracks: [Track])? = nil
+        var builtArtistSets: [HomeArtistSet] = []
+        var fallbackFirstSet: HomeArtistSet? = nil
         var radarCandidates: [(item: DiscoveryArtistAlbumItem, fallbackArtistPic: String?)] = []
         let (recResults, fetchedArtistsByIndex) = await (recTask, artistsTask)
 
         for (idx, detail) in fetchedArtistsByIndex {
-            if idx == 0 && !detail.topTracks.isEmpty {
+            if !detail.topTracks.isEmpty {
                 let mapped = detail.topTracks.map { $0.toTrack(fallbackCover: detail.picture, fallbackAlbum: detail.name) }
-                spotlightResult = (name: detail.name, tracks: mapped)
+                let artistSet = HomeArtistSet(
+                    name: detail.name,
+                    picture: detail.picture,
+                    tracks: Array(mapped.prefix(4))
+                )
+                if idx == 0 {
+                    spotlightResult = (name: detail.name, tracks: mapped)
+                    fallbackFirstSet = artistSet
+                } else if builtArtistSets.count < 3 {
+                    builtArtistSets.append(artistSet)
+                }
             }
 
             let recentItems = detail.singles + detail.albums
@@ -2016,6 +2136,9 @@ public struct HomeView: View {
                     if addedForArtist >= 2 { break }
                 }
             }
+        }
+        if builtArtistSets.count < 2, let firstSet = fallbackFirstSet {
+            builtArtistSets.insert(firstSet, at: 0)
         }
 
         var radarResults: [Track] = []
@@ -2047,6 +2170,7 @@ public struct HomeView: View {
         await MainActor.run {
             self.recommendedTracks = recResults
             self.topArtistSpotlight = spotlightResult
+            self.artistSets = builtArtistSets
             self.radarTracks = radarResults
             self.cachedShelves = self.deduplicateShelves(
                 data: discovery,
@@ -2109,6 +2233,9 @@ public struct HomeView: View {
         if let artist = snapshot.spotlightArtist, !snapshot.spotlightTracks.isEmpty {
             self.topArtistSpotlight = (name: artist, tracks: snapshot.spotlightTracks)
         }
+        if let savedSets = snapshot.artistSets, !savedSets.isEmpty {
+            self.artistSets = savedSets
+        }
         self.radarTracks = snapshot.radarTracks
         self.discovery = snapshot.discovery
         self.cachedShelves = self.deduplicateShelves(
@@ -2125,6 +2252,7 @@ public struct HomeView: View {
         playlists: [DiscoveryPlaylist],
         recommended: [Track],
         spotlight: (name: String, tracks: [Track])?,
+        artistSets: [HomeArtistSet],
         radar: [Track]
     ) {
         guard let fileURL = Self.homeSnapshotFileURL(serverURL: serverURL) else { return }
@@ -2135,7 +2263,8 @@ public struct HomeView: View {
             recommendedTracks: recommended,
             spotlightArtist: spotlight?.name,
             spotlightTracks: spotlight?.tracks ?? [],
-            radarTracks: radar
+            radarTracks: radar,
+            artistSets: artistSets
         )
         Self.snapshotIOQueue.async {
             guard let data = try? JSONEncoder().encode(payload) else { return }
