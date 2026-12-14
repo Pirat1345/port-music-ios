@@ -2492,7 +2492,7 @@ public final class MusicService {
             request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             request.setValue(tok, forHTTPHeaderField: "x-session-token")
         }
-        request.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "X-Device-ID")
+        request.setValue(currentDeviceId, forHTTPHeaderField: "X-Device-ID")
     }
 
     public func fetchSmartPlaylists(serverURL: String, token: String?, lang: String = "de") async -> SmartPlaylistsResponse? {
