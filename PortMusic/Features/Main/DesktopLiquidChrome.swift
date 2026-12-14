@@ -798,10 +798,13 @@ private struct DesktopLiquidScrubberView: View {
             let pct = min(1.0, max(0.0, active / maxDur))
 
             HStack(spacing: 8) {
-                Text(formatTime(active))
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(Color.white.opacity(0.55))
-                    .frame(minWidth: 34, alignment: .trailing)
+                PortDigitRollText(
+                    text: formatTime(active),
+                    font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
+                    color: UIColor.white.withAlphaComponent(0.55),
+                    alignment: .right
+                )
+                .frame(minWidth: 34, alignment: .trailing)
 
                 GeometryReader { geo in
                     let w = max(1, geo.size.width)
@@ -831,10 +834,13 @@ private struct DesktopLiquidScrubberView: View {
                 }
                 .frame(height: 16)
 
-                Text("-" + formatTime(max(0, player.duration - active)))
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(Color.white.opacity(0.55))
-                    .frame(minWidth: 40, alignment: .leading)
+                PortDigitRollText(
+                    text: "-" + formatTime(max(0, player.duration - active)),
+                    font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
+                    color: UIColor.white.withAlphaComponent(0.55),
+                    alignment: .leading
+                )
+                .frame(minWidth: 40, alignment: .leading)
             }
             .frame(height: 16)
         }

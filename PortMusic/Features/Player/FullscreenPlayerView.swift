@@ -2209,16 +2209,22 @@ private struct FullscreenScrubberView: View {
 
                 ZStack(alignment: .center) {
                     HStack {
-                        Text(formatPlayerSeconds(activeProgress))
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundColor(Color.white.opacity(0.60))
+                        PortDigitRollText(
+                            text: formatPlayerSeconds(activeProgress),
+                            font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                            color: UIColor.white.withAlphaComponent(0.60),
+                            alignment: .left
+                        )
 
                         Spacer()
 
                         let remaining = max(0, player.duration - activeProgress)
-                        Text("-" + formatPlayerSeconds(remaining))
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundColor(Color.white.opacity(0.60))
+                        PortDigitRollText(
+                            text: "-" + formatPlayerSeconds(remaining),
+                            font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                            color: UIColor.white.withAlphaComponent(0.60),
+                            alignment: .right
+                        )
                     }
 
                     let qualityTitle: String = {

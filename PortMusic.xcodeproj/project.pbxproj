@@ -83,6 +83,7 @@
 		002000ACB0C5E9F7FD2BC546 /* FullscreenPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000ACC4424DF4693E7792 /* FullscreenPlayerView.swift */; };
 		002000AD5CDECCA752DF69BF /* MiniPlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000ADAD1DBBE887E686D5 /* MiniPlayerBar.swift */; };
 		002000AEC816CD7FBDBD0479 /* PlayerBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000AE0D46995C94B74F9F /* PlayerBarView.swift */; };
+		002000D0A1B2C3D4E5F60718 /* PortDigitRollText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000D0A1B2C3D4E5F60718 /* PortDigitRollText.swift */; };
 		002000AF16101464685206B4 /* PodcastCategories.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000AFDA46C34157A1EB9D /* PodcastCategories.swift */; };
 		002000B01C7DAA363133EFD0 /* PodcastCategoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000B01BE7BB3BF3EE79DC /* PodcastCategoryView.swift */; };
 		002000B111E9E6FEF45DB60B /* PodcastDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001000B181D51035866AD499 /* PodcastDetailView.swift */; };
@@ -200,6 +201,7 @@
 		001000ACC4424DF4693E7792 /* FullscreenPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FullscreenPlayerView.swift"; sourceTree = "<group>"; };
 		001000ADAD1DBBE887E686D5 /* MiniPlayerBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MiniPlayerBar.swift"; sourceTree = "<group>"; };
 		001000AE0D46995C94B74F9F /* PlayerBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerBarView.swift"; sourceTree = "<group>"; };
+		001000D0A1B2C3D4E5F60718 /* PortDigitRollText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PortDigitRollText.swift"; sourceTree = "<group>"; };
 		001000AFDA46C34157A1EB9D /* PodcastCategories.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PodcastCategories.swift"; sourceTree = "<group>"; };
 		001000B01BE7BB3BF3EE79DC /* PodcastCategoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PodcastCategoryView.swift"; sourceTree = "<group>"; };
 		001000B181D51035866AD499 /* PodcastDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PodcastDetailView.swift"; sourceTree = "<group>"; };
@@ -429,6 +431,7 @@
 				001000ACC4424DF4693E7792 /* FullscreenPlayerView.swift */,
 				001000ADAD1DBBE887E686D5 /* MiniPlayerBar.swift */,
 				001000AE0D46995C94B74F9F /* PlayerBarView.swift */,
+				001000D0A1B2C3D4E5F60718 /* PortDigitRollText.swift */,
 			);
 			path = "Player";
 			sourceTree = "<group>";
@@ -719,6 +722,7 @@
 				002000ACB0C5E9F7FD2BC546 /* FullscreenPlayerView.swift in Sources */,
 				002000AD5CDECCA752DF69BF /* MiniPlayerBar.swift in Sources */,
 				002000AEC816CD7FBDBD0479 /* PlayerBarView.swift in Sources */,
+				002000D0A1B2C3D4E5F60718 /* PortDigitRollText.swift in Sources */,
 				002000AF16101464685206B4 /* PodcastCategories.swift in Sources */,
 				002000B01C7DAA363133EFD0 /* PodcastCategoryView.swift in Sources */,
 				002000B111E9E6FEF45DB60B /* PodcastDetailView.swift in Sources */,
