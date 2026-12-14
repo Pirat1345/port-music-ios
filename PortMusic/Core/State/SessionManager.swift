@@ -5,6 +5,8 @@ import Network
 public extension Notification.Name {
     static let portMusicDidReconnect = Notification.Name("portMusicDidReconnect")
     static let portMusicNavigateToArtist = Notification.Name("portMusicNavigateToArtist")
+    static let portMusicOpenOnboarding = Notification.Name("portMusicOpenOnboarding")
+    static let portMusicSmartMixesUpdated = Notification.Name("portMusicSmartMixesUpdated")
 }
 
 @MainActor

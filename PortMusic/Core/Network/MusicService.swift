@@ -2486,6 +2486,254 @@ public final class MusicService {
         }
     }
 
+    // MARK: - Smart Mixes & Kaltstart-Onboarding APIs
+    private func applyAuthHeaders(_ request: inout URLRequest, token: String?) {
+        if let tok = token, !tok.isEmpty {
+            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            request.setValue(tok, forHTTPHeaderField: "x-session-token")
+        }
+        request.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "X-Device-ID")
+    }
+
+    public func fetchSmartPlaylists(serverURL: String, token: String?, lang: String = "de") async -> SmartPlaylistsResponse? {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return nil
+        }
+        let base = cleanURL(serverURL)
+        guard var components = URLComponents(string: "\(base)/api/smart-playlists") else { return nil }
+        components.queryItems = [URLQueryItem(name: "lang", value: lang)]
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20.0
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONDecoder().decode(SmartPlaylistsResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    public func fetchSmartPlaylistDetail(id: String, serverURL: String, token: String?, lang: String = "de") async -> DiscoveryPlaylistDetailData? {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return nil
+        }
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let base = cleanURL(serverURL)
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let encodedId = trimmed.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmed
+        guard var components = URLComponents(string: "\(base)/api/smart-playlists/\(encodedId)") else { return nil }
+        components.queryItems = [URLQueryItem(name: "lang", value: lang)]
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 25.0
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            if let envelope = try? JSONDecoder().decode(SmartPlaylistSingleResponse.self, from: data),
+               let playlist = envelope.playlist {
+                return playlist.toPlaylistDetailData()
+            }
+            if let direct = try? JSONDecoder().decode(SmartPlaylistItem.self, from: data) {
+                return direct.toPlaylistDetailData()
+            }
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
+    public func refreshSmartPlaylists(id: String = "all", serverURL: String, token: String?, lang: String = "de") async -> [SmartPlaylistItem]? {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return nil
+        }
+        let base = cleanURL(serverURL)
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+        guard var components = URLComponents(string: "\(base)/api/smart-playlists/\(encodedId)/refresh") else { return nil }
+        components.queryItems = [URLQueryItem(name: "lang", value: lang)]
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            let decoded = try? JSONDecoder().decode(SmartPlaylistsResponse.self, from: data)
+            return decoded?.playlists
+        } catch {
+            return nil
+        }
+    }
+
+    public func saveSmartPlaylist(id: String, name: String? = nil, description: String? = nil, serverURL: String, token: String?) async -> SaveSmartPlaylistResponse? {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return nil
+        }
+        let base = cleanURL(serverURL)
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+        guard let url = URL(string: "\(base)/api/smart-playlists/\(encodedId)/save") else { return nil }
+
+        var payload: [String: String] = [:]
+        if let name, !name.isEmpty { payload["name"] = name }
+        if let description, !description.isEmpty { payload["description"] = description }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONDecoder().decode(SaveSmartPlaylistResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    public func fetchTasteStatus(serverURL: String, token: String?) async -> TasteSignalsStatusResponse? {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return nil
+        }
+        let base = cleanURL(serverURL)
+        guard let url = URL(string: "\(base)/api/taste/signals") else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 12.0
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONDecoder().decode(TasteSignalsStatusResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    public func fetchOnboardingArtistsResponse(query: String = "", serverURL: String, token: String?) async -> OnboardingArtistsResponse? {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return nil
+        }
+        let base = cleanURL(serverURL)
+        guard var components = URLComponents(string: "\(base)/api/discovery/onboarding/artists") else { return nil }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            components.queryItems = [URLQueryItem(name: "q", value: trimmed)]
+        }
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15.0
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONDecoder().decode(OnboardingArtistsResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    public func fetchOnboardingArtists(query: String = "", serverURL: String, token: String?) async -> [DiscoveryArtist] {
+        return await fetchOnboardingArtistsResponse(query: query, serverURL: serverURL, token: token)?.artists ?? []
+    }
+
+    public func fetchOnboardingRelatedArtists(artist: String, serverURL: String, token: String?) async -> [DiscoveryArtist] {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return []
+        }
+        let trimmed = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let base = cleanURL(serverURL)
+        guard var components = URLComponents(string: "\(base)/api/discovery/onboarding/related") else { return [] }
+        components.queryItems = [URLQueryItem(name: "artist", value: trimmed)]
+        guard let url = components.url else { return [] }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15.0
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return []
+            }
+            return (try? JSONDecoder().decode(OnboardingArtistsResponse.self, from: data))?.artists ?? []
+        } catch {
+            return []
+        }
+    }
+
+    public func completeOnboarding(artists: [DiscoveryArtist], skipped: Bool, serverURL: String, token: String?) async -> OnboardingCompleteResponse? {
+        if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {
+            return nil
+        }
+        let base = cleanURL(serverURL)
+        guard let url = URL(string: "\(base)/api/discovery/onboarding/complete") else { return nil }
+
+        let artistsPayload: [[String: String]] = artists.map { artist in
+            var dict: [String: String] = ["id": artist.id, "name": artist.name]
+            if let pic = artist.picture { dict["picture"] = pic }
+            return dict
+        }
+        let bodyDict: [String: Any] = [
+            "artists": artistsPayload,
+            "skipped": skipped
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: bodyDict)
+        applyAuthHeaders(&request, token: token)
+
+        do {
+            let (data, response) = try await discoverySession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONDecoder().decode(OnboardingCompleteResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: - Fetch User State Playlists & Tracks (/api/state)
     public func fetchUserState(serverURL: String, token: String?) async -> (playlists: [DiscoveryPlaylistDetailData], favorites: [Track]) {
         if await MainActor.run(body: { SessionManager.shared.isOfflineMode }) {

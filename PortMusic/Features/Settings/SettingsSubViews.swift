@@ -348,6 +348,28 @@ public struct SettingsPlaybackView: View {
                 .foregroundColor(.white)
             }
             .listRowBackground(Color(white: 0.11))
+
+            Section(
+                header: Text("Musikgeschmack & Personalisierung"),
+                footer: Text("Wähle mindestens 3 Lieblingskünstler:innen, um deinen Start-Mix und deine täglichen Mixes gezielt anzupassen.")
+            ) {
+                Button(action: {
+                    NotificationCenter.default.post(name: .portMusicOpenOnboarding, object: nil)
+                }) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(Color(hex: "#30d158"))
+                        Text("Musikgeschmack & Start-Mix einrichten")
+                            .foregroundColor(.white)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color(white: 0.40))
+                    }
+                }
+            }
+            .listRowBackground(Color(white: 0.11))
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)

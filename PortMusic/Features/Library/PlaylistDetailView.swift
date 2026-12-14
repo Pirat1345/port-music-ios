@@ -20,6 +20,8 @@ public struct PlaylistDetailView: View {
     @State private var searchQuery: String = ""
     @State private var showShareSheet: Bool = false
     @State private var canRemoveTracks: Bool = false
+    @State private var isSavingSmartMix: Bool = false
+    @State private var isSmartMixSaved: Bool = false
 
     public init(
         playlistId: String,
@@ -282,13 +284,14 @@ public struct PlaylistDetailView: View {
                 if isPlayingThisPlaylist {
                     player.togglePlayPause()
                 } else {
+                    let isSmart = playlistId.hasPrefix("smart:")
                     PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
                     player.playAll(
                         tracks: tracks,
                         shuffle: false,
                         serverURL: serverURL,
-                        sourceContext: "playlist",
-                        queueId: "playlist:\(playlistId)"
+                        sourceContext: isSmart ? "discovery" : "playlist",
+                        queueId: isSmart ? nil : "playlist:\(playlistId)"
                     )
                 }
             }) {
@@ -310,13 +313,14 @@ public struct PlaylistDetailView: View {
             // Shuffle Button
             Button(action: {
                 guard !tracks.isEmpty else { return }
+                let isSmart = playlistId.hasPrefix("smart:")
                 PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
                 player.playAll(
                     tracks: tracks,
                     shuffle: true,
                     serverURL: serverURL,
-                    sourceContext: "playlist",
-                    queueId: "playlist:\(playlistId)"
+                    sourceContext: isSmart ? "discovery" : "playlist",
+                    queueId: isSmart ? nil : "playlist:\(playlistId)"
                 )
             }) {
                 Image(systemName: "shuffle")
@@ -363,6 +367,36 @@ public struct PlaylistDetailView: View {
                 )
             }
             .buttonStyle(PlainButtonStyle())
+
+            if playlistId.hasPrefix("smart:") {
+                Button(action: saveCurrentSmartMix) {
+                    Group {
+                        if isSavingSmartMix {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                .scaleEffect(0.85)
+                        } else if isSmartMixSaved {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(Color(hex: "#30d158"))
+                        } else {
+                            Image(systemName: "plus.square.on.square")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                    }
+                    .frame(width: 20, height: 20)
+                    .padding(11)
+                    .background(Color.white.opacity(0.12))
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                    )
+                }
+                .disabled(isSavingSmartMix || isSmartMixSaved)
+                .buttonStyle(PlainButtonStyle())
+            }
 
             // Share Button
             Button(action: {
@@ -647,6 +681,22 @@ public struct PlaylistDetailView: View {
             }
         }
 
+        // 0. Smart Mix / Daily Mix / Start-Mix (/api/smart-playlists/:id)
+        if playlistId.hasPrefix("smart:") {
+            if let detail = await MusicService.shared.fetchSmartPlaylistDetail(id: playlistId, serverURL: serverURL, token: token) {
+                let netTracks = detail.tracks.map { $0.toTrack() }
+                await MainActor.run {
+                    self.playlistData = detail
+                    self.canRemoveTracks = false
+                    if !netTracks.isEmpty || self.tracks.isEmpty {
+                        self.tracks = netTracks
+                    }
+                    self.isLoading = false
+                }
+                return
+            }
+        }
+
         // 1. Try Discovery Playlist (/api/discovery/playlist/:id)
         if let detail = await MusicService.shared.fetchDiscoveryPlaylist(id: playlistId, serverURL: serverURL, token: token) {
             let netTracks = detail.tracks.map { $0.toTrack() }
@@ -751,6 +801,30 @@ public struct PlaylistDetailView: View {
                 serverURL: serverURL,
                 token: SessionManager.shared.currentToken
             )
+        }
+    }
+
+    private func saveCurrentSmartMix() {
+        guard playlistId.hasPrefix("smart:"), !isSavingSmartMix, !isSmartMixSaved else { return }
+        isSavingSmartMix = true
+        let token = SessionManager.shared.currentToken
+        let name = playlistData?.title ?? initialTitle
+        let desc = playlistData?.description
+        Task {
+            let res = await MusicService.shared.saveSmartPlaylist(
+                id: playlistId,
+                name: name,
+                description: desc,
+                serverURL: serverURL,
+                token: token
+            )
+            await MainActor.run {
+                self.isSavingSmartMix = false
+                if res?.success == true {
+                    self.isSmartMixSaved = true
+                    NotificationCenter.default.post(name: .portMusicDidReconnect, object: nil)
+                }
+            }
         }
     }
 }

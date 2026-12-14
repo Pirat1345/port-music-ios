@@ -121,6 +121,8 @@ public struct MainTabView: View {
     @State private var fullscreenInitialSidePanel: FullscreenPlayerView.SidePanelMode = .none
     @State private var measuredTabBarMetrics: MeasuredTabBarMetrics = .zero
     @State private var showUserProfileSheet: Bool = false
+    @State private var showOnboardingSheet: Bool = false
+    @State private var checkedOnboardingUserKeys: Set<String> = []
     @State private var isOrderOnlyNavbarSheet: Bool = false
     @State private var isKeyboardVisible: Bool = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -506,6 +508,11 @@ public struct MainTabView: View {
         .sheet(isPresented: $showUserProfileSheet) {
             SettingsMainView(user: session.currentUser ?? user, serverURL: serverURL, onLogout: onLogout)
         }
+        .sheet(isPresented: $showOnboardingSheet) {
+            OnboardingArtistsView(serverURL: serverURL) {
+                showOnboardingSheet = false
+            }
+        }
         .sheet(isPresented: $showNavbarSettings) {
             NavbarSettingsSheet(
                 iconsOnly: $iconsOnly,
@@ -547,6 +554,11 @@ public struct MainTabView: View {
             _ = await (syncLast, refreshUser)
             try? await Task.sleep(nanoseconds: 800_000_000)
             _ = SystemVolumeManager.shared
+            await checkColdStartOnboardingIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .portMusicOpenOnboarding)) { _ in
+            showUserProfileSheet = false
+            showOnboardingSheet = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .portMusicNavigateToArtist)) { notif in
             guard let rawName = notif.userInfo?["name"] as? String else { return }
@@ -818,6 +830,25 @@ public struct MainTabView: View {
                 activeLiquidTab = .library
             case .profile:
                 break
+            }
+        }
+    }
+
+    private func checkColdStartOnboardingIfNeeded() async {
+        guard session.allowsOnlineRequests else { return }
+        let activeUser = session.currentUser ?? user
+        let key = "\(activeUser.id):\(serverURL)"
+        let alreadyChecked = await MainActor.run { checkedOnboardingUserKeys.contains(key) }
+        guard !alreadyChecked else { return }
+        await MainActor.run {
+            _ = checkedOnboardingUserKeys.insert(key)
+        }
+        guard let status = await MusicService.shared.fetchTasteStatus(serverURL: serverURL, token: session.currentToken) else {
+            return
+        }
+        if status.needsOnboarding == true {
+            await MainActor.run {
+                self.showOnboardingSheet = true
             }
         }
     }

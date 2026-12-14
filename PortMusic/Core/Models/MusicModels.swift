@@ -704,11 +704,18 @@ public struct DiscoveryAlbum: Codable, Identifiable {
     public let nbTracks: Int?
 }
 
-public struct DiscoveryArtist: Codable, Identifiable {
+public struct DiscoveryArtist: Codable, Identifiable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let picture: String?
     public let nbFan: Int?
+
+    public init(id: String, name: String, picture: String? = nil, nbFan: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.picture = picture
+        self.nbFan = nbFan
+    }
 }
 
 public struct DiscoveryPosterPick: Codable, Identifiable {
@@ -2188,6 +2195,75 @@ public struct SearchSuggestionHistoryItem: Codable, Identifiable {
 public struct SearchSuggestionsResponse: Codable {
     public let topGenres: [SearchSuggestionTopGenre]
     public let recentSearches: [SearchSuggestionHistoryItem]
+}
+
+// MARK: - Smart Mixes & Kaltstart-Onboarding (Daily Mixes, Discover, On Repeat, Starter-Mix)
+public struct SmartPlaylistItem: Codable, Identifiable, Equatable {
+    public let id: String
+    public let name: String
+    public let description: String
+    public let category: String
+    public let badge: String
+    public let color: String
+    public let gradient: String?
+    public let covers: [String]
+    public let cover: String
+    public let trackCount: Int
+    public let durationSeconds: Int
+    public let durationFormatted: String
+    public let tracks: [DiscoveryTrack]
+    public let isSmart: Bool?
+    public let artistsSubtitle: String?
+
+    public func toPlaylistDetailData() -> DiscoveryPlaylistDetailData {
+        DiscoveryPlaylistDetailData(
+            id: id,
+            title: name,
+            description: description,
+            cover: cover.isEmpty ? covers.first : cover,
+            heroArtwork: covers.first,
+            motionVideo: nil,
+            user: artistsSubtitle ?? badge,
+            nbTracks: tracks.isEmpty ? trackCount : tracks.count,
+            tracks: tracks
+        )
+    }
+}
+
+public struct SmartPlaylistsResponse: Codable {
+    public let success: Bool?
+    public let enabled: Bool?
+    public let playlists: [SmartPlaylistItem]?
+}
+
+public struct SmartPlaylistSingleResponse: Codable {
+    public let success: Bool?
+    public let playlist: SmartPlaylistItem?
+}
+
+public struct SaveSmartPlaylistResponse: Codable {
+    public let success: Bool?
+    public let playlistId: String?
+    public let name: String?
+}
+
+public struct TasteSignalsStatusResponse: Codable {
+    public let onboardingCompleted: Bool?
+    public let hasPersonalSignals: Bool?
+    public let needsOnboarding: Bool?
+}
+
+public struct OnboardingArtistsResponse: Codable {
+    public let success: Bool?
+    public let artists: [DiscoveryArtist]?
+    public let selectedArtists: [DiscoveryArtist]?
+}
+
+public struct OnboardingCompleteResponse: Codable {
+    public let success: Bool?
+    public let skipped: Bool?
+    public let savedArtists: Int?
+    public let starterMix: SmartPlaylistItem?
 }
 
 

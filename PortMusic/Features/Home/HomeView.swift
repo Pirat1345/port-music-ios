@@ -32,6 +32,8 @@ public struct HomeView: View {
 
     @State private var discovery: DiscoveryHomeResponse? = nil
     @State private var cachedShelves: DeduplicatedResult? = nil
+    @State private var smartMixes: [SmartPlaylistItem] = []
+    @State private var isRefreshingMixes: Bool = false
     @State private var userFavorites: [Track] = []
     @State private var userPlaylists: [DiscoveryPlaylist] = []
     @State private var recommendedTracks: [Track] = []
@@ -147,6 +149,14 @@ public struct HomeView: View {
                 await loadHomeData()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .portMusicOpenOnboarding)) { _ in
+            showSettingsSheet = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .portMusicSmartMixesUpdated)) { _ in
+            Task {
+                await reloadSmartMixesOnly()
+            }
+        }
         .sheet(isPresented: $showSettingsSheet) {
             SettingsMainView(user: activeProfileUser, serverURL: serverURL) {
                 SessionManager.shared.logout()
@@ -187,6 +197,11 @@ public struct HomeView: View {
         // 2. Zuletzt gehört (Chronologischer Verlauf)
         if !deduplicated.recentTracks.isEmpty {
             shelfRecentlyPlayed(tracks: deduplicated.recentTracks, allDiscovery: rawData)
+        }
+
+        // 2a. Personalisierte Kernl-Mixes (Daily Mix 1-4, Discover Mix, On Repeat, Start-Mix)
+        if !smartMixes.isEmpty {
+            shelfSmartMixes(mixes: smartMixes)
         }
 
         // 2b. Dynamische personalisierte Mixe vom Backend (Genre-Mixe, Co-Occurrence, Wiederentdecken)
@@ -670,6 +685,117 @@ public struct HomeView: View {
         case "rediscover": return "home_personal_rediscover"
         case "recent_favorites": return "home_personal_favorites"
         default: return "home_personal"
+        }
+    }
+
+    private func shelfSmartMixes(mixes: [SmartPlaylistItem]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                PortShelfHeader(
+                    iconName: "sparkles",
+                    iconColor: .white,
+                    title: "Daily Mixes & Für Dich",
+                    subtitle: "Dein Start-Mix, Daily Mixes, Discover & On Repeat"
+                )
+                Spacer()
+                Button(action: {
+                    Task { await refreshAllSmartMixes() }
+                }) {
+                    HStack(spacing: 5) {
+                        if isRefreshingMixes {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                .scaleEffect(0.68)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        Text(isRefreshingMixes ? "Mischt..." : "Neu mischen")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(.white.opacity(0.85))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                }
+                .disabled(isRefreshingMixes)
+                .buttonStyle(PlainButtonStyle())
+            }
+            .padding(.horizontal, 20)
+
+            PortShelfContainer {
+                ForEach(mixes) { mix in
+                    let sub = (mix.artistsSubtitle?.isEmpty == false ? mix.artistsSubtitle : nil) ?? mix.description
+                    NavigationLink(value: AppRoute.playlist(id: mix.id, title: mix.name, coverUrl: mix.cover)) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ZStack(alignment: .topLeading) {
+                                PlaylistArtworkView(
+                                    coverUrl: mix.cover,
+                                    trackCovers: mix.covers,
+                                    cornerRadius: 14,
+                                    iconSize: 32,
+                                    serverURL: serverURL
+                                )
+                                .frame(width: 152, height: 152)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14)
+                                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                                )
+
+                                if !mix.badge.isEmpty {
+                                    Text(mix.badge.uppercased())
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Color.black.opacity(0.62))
+                                        .clipShape(Capsule())
+                                        .padding(8)
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mix.name)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                Text(sub)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(Color.white.opacity(0.55))
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 152, alignment: .leading)
+                        }
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            }
+        }
+    }
+
+    private func reloadSmartMixesOnly() async {
+        guard sessionManager.allowsOnlineRequests else { return }
+        let token = SessionManager.shared.currentToken
+        if let res = await MusicService.shared.fetchSmartPlaylists(serverURL: serverURL, token: token),
+           let mixes = res.playlists {
+            await MainActor.run {
+                self.smartMixes = mixes
+            }
+        }
+    }
+
+    private func refreshAllSmartMixes() async {
+        guard !isRefreshingMixes, sessionManager.allowsOnlineRequests else { return }
+        await MainActor.run { isRefreshingMixes = true }
+        let token = SessionManager.shared.currentToken
+        let refreshed = await MusicService.shared.refreshSmartPlaylists(id: "all", serverURL: serverURL, token: token)
+        await MainActor.run {
+            if let refreshed {
+                self.smartMixes = refreshed
+            }
+            self.isRefreshingMixes = false
         }
     }
 
@@ -1733,11 +1859,18 @@ public struct HomeView: View {
         let token = SessionManager.shared.currentToken
 
         async let discoveryFetch = MusicService.shared.fetchHomeDiscovery(serverURL: serverURL, token: token)
+        async let smartFetch = MusicService.shared.fetchSmartPlaylists(serverURL: serverURL, token: token)
         async let historyFetch = MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
         async let favoritesFetch = MusicService.shared.fetchFavorites(serverURL: serverURL, token: token, forceRefresh: forceRefresh)
         async let playlistsFetch = MusicService.shared.fetchPlaylists(serverURL: serverURL, token: token)
 
-        let (discoveryRes, historyRes, favsRes, plsRes) = await (discoveryFetch, historyFetch, favoritesFetch, playlistsFetch)
+        let (discoveryRes, smartRes, historyRes, favsRes, plsRes) = await (discoveryFetch, smartFetch, historyFetch, favoritesFetch, playlistsFetch)
+
+        if let mixes = smartRes?.playlists {
+            await MainActor.run {
+                self.smartMixes = mixes
+            }
+        }
 
         if !historyRes.isEmpty {
             player.mergeServerHistory(historyRes)
