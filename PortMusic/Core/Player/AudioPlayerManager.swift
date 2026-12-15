@@ -85,8 +85,10 @@ public final class AudioPlayerManager: ObservableObject {
     private var isAdvancingAfterFailure: Bool = false
     private var handledEndForCurrentItem: Bool = false
     private var isExtendingAutoplay: Bool = false
+    private var autoplayGeneration: Int = 0
     private var prefetchedStreamIds: Set<String> = []
     private var skipTimerWorkItem: DispatchWorkItem? = nil
+    private var prebufferDebounceWorkItem: DispatchWorkItem? = nil
 
     private struct PreloadedPlayerItem {
         let trackId: String
@@ -380,6 +382,8 @@ public final class AudioPlayerManager: ObservableObject {
         sessionBlockedArtists.removeAll()
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
+        prebufferDebounceWorkItem?.cancel()
+        prebufferDebounceWorkItem = nil
         bufferingGraceWorkItem?.cancel()
         bufferingGraceWorkItem = nil
         nowPlayingArtwork = nil
@@ -602,8 +606,11 @@ public final class AudioPlayerManager: ObservableObject {
         guard !SessionManager.shared.allowsOnlineRequests else { return }
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
+        prebufferDebounceWorkItem?.cancel()
+        prebufferDebounceWorkItem = nil
         bufferingGraceWorkItem?.cancel()
         bufferingGraceWorkItem = nil
+        autoplayGeneration &+= 1
         isExtendingAutoplay = false
         clearPreloadedItems(keepOfflineOnly: true)
 
@@ -626,7 +633,11 @@ public final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Jam Integration Bridge
     public func pauseAndPrepareForJam() {
+        prebufferDebounceWorkItem?.cancel()
+        prebufferDebounceWorkItem = nil
         avPlayer?.pause()
+        cancelItemLoading(avPlayer?.currentItem)
+        clearTrailingQueueItems(except: nil)
         avPlayer?.replaceCurrentItem(with: nil)
         cleanupCurrentItem()
         self.isPlaying = false
@@ -742,7 +753,10 @@ public final class AudioPlayerManager: ObservableObject {
         }
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
+        prebufferDebounceWorkItem?.cancel()
+        prebufferDebounceWorkItem = nil
         handledEndForCurrentItem = false
+        autoplayGeneration &+= 1
         isExtendingAutoplay = false
         if !isQualityRetry {
             self.activeQualityOverride = nil
@@ -915,8 +929,6 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        cleanupCurrentItem()
-
         let playerItem: AVPlayerItem
         let reusedPreload = preloadedNextItems.removeValue(forKey: track.id)
         if let pre = reusedPreload,
@@ -946,6 +958,7 @@ public final class AudioPlayerManager: ObservableObject {
             playerItem.preferredForwardBufferDuration = 6.0
         }
 
+        cleanupCurrentItem(cancelingCurrentExcept: playerItem)
         clearTrailingQueueItems(except: playerItem)
         self.activeObservedItem = playerItem
         observePlayerItem(playerItem)
@@ -953,10 +966,15 @@ public final class AudioPlayerManager: ObservableObject {
         if let existing = avPlayer {
             if existing.currentItem === playerItem {
                 // Bereits von AVQueuePlayer vorab weitergeschaltet
-            } else if existing.items().dropFirst().first === playerItem {
+            } else if existing.items().dropFirst().first === playerItem,
+                      playerItem.status == .readyToPlay {
+                cancelItemLoading(existing.currentItem)
                 existing.advanceToNextItem()
             } else {
-                removeTrailingQueueItems(from: existing)
+                if existing.currentItem !== playerItem {
+                    cancelItemLoading(existing.currentItem)
+                }
+                removeTrailingQueueItems(from: existing, except: playerItem)
                 existing.replaceCurrentItem(with: playerItem)
             }
         } else {
@@ -984,10 +1002,9 @@ public final class AudioPlayerManager: ObservableObject {
 
         loadArtwork(from: track.coverUrl)
 
-        if isPlayingOffline || !PortNetworkFirewall.shared.isDataSaverActive {
-            prepareNextTrackPrebufferIfNeeded(serverURL: effectiveServerURL, forceForDataSaverWindow: false)
-        }
-        prefetchUpcomingQueueTracks(serverURL: effectiveServerURL)
+        // Prebuffer/Prefetch leicht verzoegert starten, damit schnelles Doppel-Skippen
+        // weder AVURLAssets noch Server-Requests unnoetig stapelt oder den Main-Thread blockiert.
+        scheduleDeferredPrebufferAndPrefetch(serverURL: effectiveServerURL, delay: isOfflinePlayback ? 0.25 : 0.85)
         updateNowPlayingInfo()
 
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
@@ -1084,10 +1101,7 @@ public final class AudioPlayerManager: ObservableObject {
             let insertPos = min(max(0, self.queueIndex + 1), self.queue.count)
             self.queue.insert(contentsOf: fresh, at: insertPos)
             self.clearPreloadedItems(keepOfflineOnly: false)
-            self.prefetchUpcomingQueueTracks(serverURL: effectiveURL)
-            if !PortNetworkFirewall.shared.isDataSaverActive {
-                self.prepareNextTrackPrebufferIfNeeded(serverURL: effectiveURL, forceForDataSaverWindow: false)
-            }
+            self.scheduleDeferredPrebufferAndPrefetch(serverURL: effectiveURL, delay: 0.45)
         }
     }
 
@@ -1347,6 +1361,7 @@ public final class AudioPlayerManager: ObservableObject {
     private func extendAutoplayQueueAndPlayNext(serverURL: String) {
         guard !isExtendingAutoplay, currentTrack?.isDeviceLocal != true else { return }
         isExtendingAutoplay = true
+        let gen = self.autoplayGeneration
         let seedTrackId = self.currentTrack?.id
         let rawSeedTrack = self.currentTrack
         let cleanSeedTrack: Track?
@@ -1360,7 +1375,11 @@ public final class AudioPlayerManager: ObservableObject {
         let snapshotQueue = self.queue
 
         Task { @MainActor in
-            defer { self.isExtendingAutoplay = false }
+            defer {
+                if self.autoplayGeneration == gen {
+                    self.isExtendingAutoplay = false
+                }
+            }
 
             if SessionManager.shared.isOfflineMode || !SessionManager.shared.allowsOnlineRequests {
                 if SessionManager.shared.allowsOnlineRequests && SessionManager.shared.isPathSatisfied {
@@ -1402,7 +1421,7 @@ public final class AudioPlayerManager: ObservableObject {
                     serverURL: serverURL,
                     token: token
                 )
-                guard self.currentTrack?.id == seedTrackId else { return }
+                guard self.autoplayGeneration == gen, self.currentTrack?.id == seedTrackId else { return }
                 let newRecs = recs.filter {
                     !existingIds.contains($0.id)
                     && $0.id != seedTrackId
@@ -1422,7 +1441,7 @@ public final class AudioPlayerManager: ObservableObject {
             // 2. Mittlere Priorität: Weitere Top-Tracks des Künstlers abrufen
             if let cur = cleanSeedTrack, !cur.artist.isEmpty && cur.artist != "Unbekannt" {
                 if let artistData = await MusicService.shared.fetchArtist(name: cur.artist, serverURL: serverURL, token: token) {
-                    guard self.currentTrack?.id == seedTrackId else { return }
+                    guard self.autoplayGeneration == gen, self.currentTrack?.id == seedTrackId else { return }
                     let artistPool = artistData.topTracks.map { $0.toTrack() }
                     let newArtistTracks = artistPool.filter {
                         !existingIds.contains($0.id)
@@ -1443,7 +1462,7 @@ public final class AudioPlayerManager: ObservableObject {
 
             // 3. Fallback: Frische Home-Discovery-Tracks (Trending, Hits, For You, Radar)
             if let discovery = await MusicService.shared.fetchHomeDiscovery(serverURL: serverURL, token: token) {
-                guard self.currentTrack?.id == seedTrackId else { return }
+                guard self.autoplayGeneration == gen, self.currentTrack?.id == seedTrackId else { return }
                 var freshTracks: [Track] = []
                 if let trending = discovery.trendingEverywhere {
                     freshTracks.append(contentsOf: trending.map { $0.toTrack() })
@@ -1828,7 +1847,7 @@ public final class AudioPlayerManager: ObservableObject {
     private func observePlayerItem(_ item: AVPlayerItem) {
         itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
-                guard let self = self else { return }
+                guard let self = self, self.activeObservedItem === observedItem else { return }
                 switch observedItem.status {
                 case .readyToPlay:
                     self.skipTimerWorkItem?.cancel()
@@ -1850,8 +1869,10 @@ public final class AudioPlayerManager: ObservableObject {
                     }
                     self.updateNowPlayingInfo()
                     let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
-                    if !PortNetworkFirewall.shared.isDataSaverActive {
-                        self.prepareNextTrackPrebufferIfNeeded(serverURL: effUrl, forceForDataSaverWindow: false)
+                    if !PortNetworkFirewall.shared.isDataSaverActive,
+                       self.prebufferDebounceWorkItem == nil,
+                       self.preloadedNextItems.isEmpty {
+                        self.scheduleDeferredPrebufferAndPrefetch(serverURL: effUrl, delay: 0.35)
                     }
                 case .failed:
                     self.skipTimerWorkItem?.cancel()
@@ -1870,7 +1891,7 @@ public final class AudioPlayerManager: ObservableObject {
 
         itemDurationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
-                guard let self = self else { return }
+                guard let self = self, self.activeObservedItem === observedItem else { return }
                 let dur = observedItem.duration.seconds
                 let resolved = self.resolveAuthoritativeDuration(knownTrack: self.currentTrack, audioDuration: dur)
                 if resolved > 0 && (self.duration <= 0 || self.duration > resolved * 1.7) {
@@ -1882,7 +1903,7 @@ public final class AudioPlayerManager: ObservableObject {
 
         itemBufferObserver = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.activeObservedItem === observedItem else { return }
                 if observedItem.isPlaybackLikelyToKeepUp {
                     self.bufferingGraceWorkItem?.cancel()
                     self.bufferingGraceWorkItem = nil
@@ -1971,7 +1992,12 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func cleanupCurrentItem() {
+    private func cancelItemLoading(_ item: AVPlayerItem?) {
+        guard let item else { return }
+        item.asset.cancelLoading()
+    }
+
+    private func cleanupCurrentItem(cancelingCurrentExcept keepItem: AVPlayerItem? = nil) {
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
         itemStatusObserver?.invalidate()
@@ -1980,6 +2006,10 @@ public final class AudioPlayerManager: ObservableObject {
         itemDurationObserver = nil
         itemBufferObserver?.invalidate()
         itemBufferObserver = nil
+        if let old = activeObservedItem, old !== keepItem {
+            cancelItemLoading(old)
+        }
+        activeObservedItem = nil
     }
 
     private func armSkipTimeoutIfNeeded(for track: Track, item: AVPlayerItem) {
@@ -2085,8 +2115,9 @@ public final class AudioPlayerManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
 
-    private func removeTrailingQueueItems(from player: AVQueuePlayer) {
-        for item in player.items().dropFirst() {
+    private func removeTrailingQueueItems(from player: AVQueuePlayer, except keepItem: AVPlayerItem? = nil) {
+        for item in player.items().dropFirst() where item !== keepItem {
+            cancelItemLoading(item)
             player.remove(item)
         }
     }
@@ -2094,27 +2125,54 @@ public final class AudioPlayerManager: ObservableObject {
     private func clearTrailingQueueItems(except keepItem: AVPlayerItem?) {
         guard let player = avPlayer else { return }
         for item in player.items() where item !== player.currentItem && item !== keepItem {
+            cancelItemLoading(item)
             player.remove(item)
         }
     }
 
     private func clearPreloadedItems(keepOfflineOnly: Bool) {
         if keepOfflineOnly {
-            preloadedNextItems = preloadedNextItems.filter { $0.value.isOffline }
+            for (key, entry) in preloadedNextItems where !entry.isOffline {
+                cancelItemLoading(entry.item)
+                preloadedNextItems.removeValue(forKey: key)
+            }
             if let player = avPlayer {
                 for item in player.items().dropFirst() {
                     let isKept = preloadedNextItems.values.contains { $0.item === item }
                     if !isKept {
+                        cancelItemLoading(item)
                         player.remove(item)
                     }
                 }
             }
         } else {
+            for entry in preloadedNextItems.values {
+                cancelItemLoading(entry.item)
+            }
             preloadedNextItems.removeAll()
             if let player = avPlayer {
                 removeTrailingQueueItems(from: player)
             }
         }
+    }
+
+    private func scheduleDeferredPrebufferAndPrefetch(serverURL: String, delay: TimeInterval = 0.85) {
+        prebufferDebounceWorkItem?.cancel()
+        let scheduledTrackId = currentTrack?.id
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.prebufferDebounceWorkItem = nil
+                guard let cur = self.currentTrack, cur.id == scheduledTrackId else { return }
+                let offline = self.localPlaybackFileURL(for: cur.id) != nil
+                if offline || !PortNetworkFirewall.shared.isDataSaverActive {
+                    self.prepareNextTrackPrebufferIfNeeded(serverURL: serverURL, forceForDataSaverWindow: false)
+                }
+                self.prefetchUpcomingQueueTracks(serverURL: serverURL)
+            }
+        }
+        prebufferDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func makeOrReusePreloadedItem(
@@ -2147,11 +2205,11 @@ public final class AudioPlayerManager: ObservableObject {
                 url: streamURL,
                 options: [AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic]
             )
-            asset.loadValuesAsynchronously(forKeys: ["playable", "duration", "tracks"], completionHandler: nil)
+            asset.loadValuesAsynchronously(forKeys: ["playable"], completionHandler: nil)
             item = AVPlayerItem(asset: asset)
             if isDataSaver {
                 item.preferredPeakBitRate = 96_000
-                item.preferredForwardBufferDuration = 15.0
+                item.preferredForwardBufferDuration = 12.0
             } else {
                 item.preferredForwardBufferDuration = 6.0
             }
@@ -2190,25 +2248,21 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        var desiredTracks: [Track] = [nextTrack]
-        if !isDataSaver && queueIndex + 2 < queue.count {
-            desiredTracks.append(queue[queueIndex + 2])
+        // Nur den unmittelbaren Folge-Track als AVPlayerItem vorhalten (verhindert parallele AVURLAsset-Staus)
+        for (key, entry) in preloadedNextItems where key != nextTrack.id {
+            cancelItemLoading(entry.item)
+            preloadedNextItems.removeValue(forKey: key)
         }
-        let desiredIds = Set(desiredTracks.map(\.id))
-        preloadedNextItems = preloadedNextItems.filter { desiredIds.contains($0.key) }
 
         guard let primaryPre = makeOrReusePreloadedItem(for: nextTrack, serverURL: serverURL, isDataSaver: isDataSaver) else {
             return
         }
 
-        if desiredTracks.count > 1 {
-            _ = makeOrReusePreloadedItem(for: desiredTracks[1], serverURL: serverURL, isDataSaver: isDataSaver)
-        }
-
-        // Ersten Folge-Track direkt als naechstes Item in AVQueuePlayer haengen -> CoreMedia buffert nahtlos vorab
+        // Erst in AVQueuePlayer einhaengen, wenn es lokal liegt oder der aktuelle Track bereits spielbereit ist
         if let player = avPlayer,
            let currentItem = player.currentItem,
-           primaryPre.item !== currentItem {
+           primaryPre.item !== currentItem,
+           (isOffline || currentItem.status == .readyToPlay) {
             if player.items().dropFirst().first !== primaryPre.item {
                 removeTrailingQueueItems(from: player)
                 if player.canInsert(primaryPre.item, after: currentItem) {
@@ -2224,7 +2278,7 @@ public final class AudioPlayerManager: ObservableObject {
         let isDataSaver = PortNetworkFirewall.shared.isDataSaverActive
         let startIdx = max(0, queueIndex + 1)
         guard startIdx < queue.count else { return }
-        let lookahead = isDataSaver ? 0 : 3
+        let lookahead = isDataSaver ? 0 : 2
         let upperBound = min(queue.count, startIdx + lookahead)
         for idx in startIdx..<upperBound {
             let upcoming = queue[idx]
@@ -2238,7 +2292,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         if !isDataSaver {
-            let artUpper = min(queue.count, startIdx + 3)
+            let artUpper = min(queue.count, startIdx + 2)
             let upcomingForArt = Array(queue[startIdx..<artUpper])
             prefetchUpcomingArtworks(for: upcomingForArt, serverURL: serverURL)
         }

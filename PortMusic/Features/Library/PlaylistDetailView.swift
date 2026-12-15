@@ -215,6 +215,17 @@ public struct PlaylistDetailView: View {
         return covers
     }
 
+    private var isSmartMix: Bool {
+        playlistId.hasPrefix("smart:")
+    }
+
+    private var shouldShowCreatorInMeta: Bool {
+        if isSmartMix, let desc = displayDescription, !desc.isEmpty {
+            return false
+        }
+        return !displayCreator.isEmpty
+    }
+
     private var playlistHeaderHero: some View {
         VStack(spacing: 16) {
             // Zentriertes Cover Artwork (Custom, 2x2 Collage, Single Track oder zentriertes Icon)
@@ -251,12 +262,15 @@ public struct PlaylistDetailView: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text(displayCreator)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Color.white.opacity(0.85))
+                    if shouldShowCreatorInMeta {
+                        Text(displayCreator)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.85))
+                            .lineLimit(1)
 
-                    Text("•")
-                        .foregroundColor(Color.white.opacity(0.40))
+                        Text("•")
+                            .foregroundColor(Color.white.opacity(0.40))
+                    }
 
                     Text("\(tracks.count) Songs")
                         .font(.system(size: 13))
@@ -277,56 +291,51 @@ public struct PlaylistDetailView: View {
 
     // MARK: - Action Buttons Row
     private var actionButtonsRow: some View {
-        HStack(spacing: 12) {
-            // Play All Button
+        HStack(spacing: 14) {
+            // Play / Pause Button (schlanker Icon-Playbutton statt mehrzeiligem "Wiedergabe")
             Button(action: {
                 guard !tracks.isEmpty else { return }
                 if isPlayingThisPlaylist {
                     player.togglePlayPause()
                 } else {
-                    let isSmart = playlistId.hasPrefix("smart:")
                     PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
                     player.playAll(
                         tracks: tracks,
                         shuffle: false,
                         serverURL: serverURL,
-                        sourceContext: isSmart ? "discovery" : "playlist",
-                        queueId: isSmart ? nil : "playlist:\(playlistId)"
+                        sourceContext: isSmartMix ? "discovery" : "playlist",
+                        queueId: isSmartMix ? nil : "playlist:\(playlistId)"
                     )
                 }
             }) {
-                HStack(spacing: 8) {
-                    Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
-                        .font(.system(size: 14, weight: .bold))
-                    Text(isPlayingThisPlaylist ? "Pause" : "Wiedergabe")
-                        .font(.system(size: 14, weight: .bold))
-                }
-                .foregroundColor(.black)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(Color.white)
-                .clipShape(Capsule())
-                .shadow(color: Color.black.opacity(0.3), radius: 6, y: 2)
+                Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(.black)
+                    .offset(x: isPlayingThisPlaylist ? 0 : 1.5)
+                    .frame(width: 50, height: 50)
+                    .background(Color.white)
+                    .clipShape(Circle())
+                    .shadow(color: Color.black.opacity(0.32), radius: 8, y: 3)
             }
             .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel(isPlayingThisPlaylist ? "Pause" : "Abspielen")
 
             // Shuffle Button
             Button(action: {
                 guard !tracks.isEmpty else { return }
-                let isSmart = playlistId.hasPrefix("smart:")
                 PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
                 player.playAll(
                     tracks: tracks,
                     shuffle: true,
                     serverURL: serverURL,
-                    sourceContext: isSmart ? "discovery" : "playlist",
-                    queueId: isSmart ? nil : "playlist:\(playlistId)"
+                    sourceContext: isSmartMix ? "discovery" : "playlist",
+                    queueId: isSmartMix ? nil : "playlist:\(playlistId)"
                 )
             }) {
                 Image(systemName: "shuffle")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.white)
-                    .padding(12)
+                    .frame(width: 44, height: 44)
                     .background(Color.white.opacity(0.12))
                     .clipShape(Circle())
                     .overlay(
@@ -335,58 +344,31 @@ public struct PlaylistDetailView: View {
                     )
             }
             .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel("Zufallswiedergabe")
 
-            // Download Toggle Button (echter Download-Status: laufend / alle geladen / unvollstaendig / aus)
-            Button(action: toggleDownload) {
-                Group {
-                    if isPlaylistDownloading {
-                        ProgressView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            .scaleEffect(0.85)
-                    } else if isAllTracksDownloaded {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(Color(hex: "#10b981"))
-                    } else if hasMissingOfflineTracks {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(Color(hex: "#f59e0b"))
-                    } else {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
-                    }
-                }
-                .frame(width: 20, height: 20)
-                .padding(11)
-                .background(Color.white.opacity(0.12))
-                .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                )
-            }
-            .buttonStyle(PlainButtonStyle())
-
-            if playlistId.hasPrefix("smart:") {
-                Button(action: saveCurrentSmartMix) {
+            // Download-Button direkt nur bei regulaeren Playlists; bei Smart-Mixen aufgeraeumt im ...-Menue
+            if !isSmartMix {
+                Button(action: toggleDownload) {
                     Group {
-                        if isSavingSmartMix {
+                        if isPlaylistDownloading {
                             ProgressView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                                 .scaleEffect(0.85)
-                        } else if isSmartMixSaved {
-                            Image(systemName: "checkmark.circle.fill")
+                        } else if isAllTracksDownloaded {
+                            Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(Color(hex: "#30d158"))
+                                .foregroundColor(Color(hex: "#10b981"))
+                        } else if hasMissingOfflineTracks {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(Color(hex: "#f59e0b"))
                         } else {
-                            Image(systemName: "plus.square.on.square")
-                                .font(.system(size: 15, weight: .semibold))
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(.white)
                         }
                     }
-                    .frame(width: 20, height: 20)
-                    .padding(11)
+                    .frame(width: 44, height: 44)
                     .background(Color.white.opacity(0.12))
                     .clipShape(Circle())
                     .overlay(
@@ -394,28 +376,11 @@ public struct PlaylistDetailView: View {
                             .stroke(Color.white.opacity(0.15), lineWidth: 1)
                     )
                 }
-                .disabled(isSavingSmartMix || isSmartMixSaved)
                 .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel("Offline herunterladen")
             }
 
-            // Share Button
-            Button(action: {
-                showShareSheet = true
-            }) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(12)
-                    .background(Color.white.opacity(0.12))
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(PlainButtonStyle())
-
-            // More Options Menu
+            // More Options Menu (Speichern, Download, Warteschlange & Teilen gebuendelt)
             Menu {
                 Button(action: {
                     PlaylistActivityStore.shared.markPlayed(playlistId: playlistId)
@@ -423,11 +388,21 @@ public struct PlaylistDetailView: View {
                         tracks: tracks,
                         shuffle: false,
                         serverURL: serverURL,
-                        sourceContext: "playlist",
-                        queueId: "playlist:\(playlistId)"
+                        sourceContext: isSmartMix ? "discovery" : "playlist",
+                        queueId: isSmartMix ? nil : "playlist:\(playlistId)"
                     )
                 }) {
-                    Label("Playlist abspielen", systemImage: "play")
+                    Label("Abspielen", systemImage: "play")
+                }
+
+                if isSmartMix {
+                    Button(action: saveCurrentSmartMix) {
+                        Label(
+                            isSmartMixSaved ? "Mix gespeichert" : "Mix in Bibliothek speichern",
+                            systemImage: isSmartMixSaved ? "checkmark.circle.fill" : "plus.square.on.square"
+                        )
+                    }
+                    .disabled(isSavingSmartMix || isSmartMixSaved)
                 }
 
                 Button(action: {
@@ -467,7 +442,7 @@ public struct PlaylistDetailView: View {
                     }
                 } else {
                     Button(action: toggleDownload) {
-                        Label("Playlist herunterladen", systemImage: "arrow.down.circle")
+                        Label(isSmartMix ? "Mix herunterladen" : "Playlist herunterladen", systemImage: "arrow.down.circle")
                     }
                 }
 
@@ -476,13 +451,13 @@ public struct PlaylistDetailView: View {
                 Button(action: {
                     showShareSheet = true
                 }) {
-                    Label("Playlist teilen", systemImage: "square.and.arrow.up")
+                    Label("Teilen", systemImage: "square.and.arrow.up")
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.white)
-                    .padding(12)
+                    .frame(width: 44, height: 44)
                     .background(Color.white.opacity(0.12))
                     .clipShape(Circle())
                     .overlay(
@@ -492,6 +467,7 @@ public struct PlaylistDetailView: View {
             }
             .buttonStyle(PlainButtonStyle())
         }
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private var offlineSyncStatusBanner: some View {
@@ -582,8 +558,8 @@ public struct PlaylistDetailView: View {
                                 removeTrack(track)
                             } : nil,
                             excludedPlaylistId: playlistId,
-                            sourceContext: "playlist",
-                            queueId: "playlist:\(playlistId)"
+                            sourceContext: isSmartMix ? "discovery" : "playlist",
+                            queueId: isSmartMix ? nil : "playlist:\(playlistId)"
                         )
                     }
                 }

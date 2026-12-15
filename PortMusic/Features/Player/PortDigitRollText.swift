@@ -196,18 +196,23 @@ public final class PortDigitRollView: UIView {
             }
         }
 
+        let previousSize = intrinsicContentSize
         characters = newChars
         slots = nextSlots
-        invalidateIntrinsicContentSize()
+        if intrinsicContentSize != previousSize {
+            invalidateIntrinsicContentSize()
+        }
 
         let targetFrames = frames(for: newChars)
 
         if !shouldAnimate {
             for slot in outgoing {
+                slot.layer.removeAllAnimations()
                 slot.removeFromSuperview()
             }
             for i in 0..<min(nextSlots.count, targetFrames.count) {
                 let slot = nextSlots[i]
+                slot.layer.removeAllAnimations()
                 slot.transform = .identity
                 slot.alpha = 1.0
                 place(slot, in: targetFrames[i])
