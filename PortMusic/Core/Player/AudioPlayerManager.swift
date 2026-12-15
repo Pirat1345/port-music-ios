@@ -933,7 +933,9 @@ public final class AudioPlayerManager: ObservableObject {
         let reusedPreload = preloadedNextItems.removeValue(forKey: track.id)
         if let pre = reusedPreload,
            pre.isOffline == isOfflinePlayback,
-           pre.qualityKey == resolvedQualityKey {
+           pre.qualityKey == resolvedQualityKey,
+           pre.item.status != .failed,
+           pre.item.error == nil {
             playerItem = pre.item
             if playerItem.status == .readyToPlay {
                 self.isBuffering = false
@@ -946,6 +948,7 @@ public final class AudioPlayerManager: ObservableObject {
                 }
             }
         } else {
+            cancelItemLoading(reusedPreload?.item)
             if isPlayingOffline {
                 playerItem = AVPlayerItem(url: playbackURL)
             } else {
@@ -959,22 +962,33 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         cleanupCurrentItem(cancelingCurrentExcept: playerItem)
-        clearTrailingQueueItems(except: playerItem)
         self.activeObservedItem = playerItem
         observePlayerItem(playerItem)
 
         if let existing = avPlayer {
             if existing.currentItem === playerItem {
                 // Bereits von AVQueuePlayer vorab weitergeschaltet
+                removeTrailingQueueItems(from: existing)
             } else if existing.items().dropFirst().first === playerItem,
                       playerItem.status == .readyToPlay {
+                for item in existing.items().dropFirst(2) {
+                    cancelItemLoading(item)
+                    existing.remove(item)
+                }
                 cancelItemLoading(existing.currentItem)
                 existing.advanceToNextItem()
             } else {
                 if existing.currentItem !== playerItem {
                     cancelItemLoading(existing.currentItem)
                 }
-                removeTrailingQueueItems(from: existing, except: playerItem)
+                // Alle nachfolgenden Queue-Items restlos entfernen (auch playerItem selbst, falls noch im AVQueuePlayer),
+                // bevor replaceCurrentItem(with:) aufgerufen wird.
+                for item in existing.items().dropFirst() {
+                    if item !== playerItem {
+                        cancelItemLoading(item)
+                    }
+                    existing.remove(item)
+                }
                 existing.replaceCurrentItem(with: playerItem)
             }
         } else {
@@ -2187,8 +2201,16 @@ public final class AudioPlayerManager: ObservableObject {
 
         if let existing = preloadedNextItems[track.id],
            existing.isOffline == isOffline,
-           existing.qualityKey == targetQuality {
+           existing.qualityKey == targetQuality,
+           existing.item.status != .failed,
+           existing.item.error == nil {
             return existing
+        }
+        if let stale = preloadedNextItems.removeValue(forKey: track.id) {
+            cancelItemLoading(stale.item)
+            if let player = avPlayer, player.items().contains(where: { $0 === stale.item && $0 !== player.currentItem }) {
+                player.remove(stale.item)
+            }
         }
 
         let item: AVPlayerItem
@@ -2265,7 +2287,8 @@ public final class AudioPlayerManager: ObservableObject {
            (isOffline || currentItem.status == .readyToPlay) {
             if player.items().dropFirst().first !== primaryPre.item {
                 removeTrailingQueueItems(from: player)
-                if player.canInsert(primaryPre.item, after: currentItem) {
+                if !player.items().contains(where: { $0 === primaryPre.item }),
+                   player.canInsert(primaryPre.item, after: currentItem) {
                     player.insert(primaryPre.item, after: currentItem)
                 }
             }
