@@ -290,10 +290,11 @@ public struct SettingsMainView: View {
                 // 4. Darstellung & Bedienung
                 let showNavbar = matches("navigationsleiste", "tabs", "leiste", "darstellung")
                 let showPlayerLayout = matches("player", "layout", "cover")
+                let showAnimations = matches("animation", "animationen", "zahlen", "zeitstrahl", "roll", "effekt", "bewegung", "darstellung")
                 let showLanguage = matches("sprache", "deutsch", "english")
                 let showToggles = matches("haptik", "vibration", "display", "bildschirm", "aktiv")
 
-                if showNavbar || showPlayerLayout || showLanguage || showToggles {
+                if showNavbar || showPlayerLayout || showAnimations || showLanguage || showToggles {
                     Section(header: Text("Darstellung & Bedienung")) {
                         if showNavbar {
                             Button(action: { showNavbarSheet = true }) {
@@ -319,6 +320,18 @@ public struct SettingsMainView: View {
                                 HStack(spacing: 12) {
                                     appleIcon("play.rectangle.fill", color: Color(hex: "#bf5af2"))
                                     Text("Player-Layout")
+                                        .foregroundColor(.white)
+                                }
+                            }
+                        }
+
+                        if showAnimations {
+                            NavigationLink {
+                                SettingsAnimationsView()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    appleIcon("sparkles", color: Color(hex: "#ff375f"))
+                                    Text("Animationen")
                                         .foregroundColor(.white)
                                 }
                             }

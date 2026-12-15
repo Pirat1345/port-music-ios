@@ -483,6 +483,31 @@ public struct SettingsPlayerLayoutView: View {
     }
 }
 
+// MARK: - 4b. Animationen
+public struct SettingsAnimationsView: View {
+    @AppStorage("player_digit_roll_enabled") private var digitRollEnabled: Bool = true
+
+    public init() {}
+
+    public var body: some View {
+        List {
+            Section(
+                header: Text("Player & Zeitstrahl"),
+                footer: Text("Animiert vergangene Zeit und Restzeit beim Sekundensprung im Roll-Effekt. Ausgeschaltet wechseln die Zahlen direkt ohne Übergang.")
+            ) {
+                Toggle("Zahlenanimation am Zeitstrahl", isOn: $digitRollEnabled)
+                    .tint(Color(hex: "#30d158"))
+            }
+            .listRowBackground(Color(white: 0.11))
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.black.ignoresSafeArea())
+        .navigationTitle("Animationen")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 // MARK: - 5. Sprache
 public struct SettingsLanguageView: View {
     @AppStorage("app_language") private var appLanguage: String = "de"

@@ -2144,6 +2144,7 @@ private struct FullscreenScrubberView: View {
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
 
     @ObservedObject private var sessionManager = SessionManager.shared
+    @AppStorage("player_digit_roll_enabled") private var digitRollEnabled: Bool = true
     @Binding var isScrubbing: Bool
     @State private var scrubPosition: Double = 0.0
     let fixedWidth: CGFloat?
@@ -2213,7 +2214,8 @@ private struct FullscreenScrubberView: View {
                             text: formatPlayerSeconds(activeProgress),
                             font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
                             color: UIColor.white.withAlphaComponent(0.60),
-                            alignment: .left
+                            alignment: .left,
+                            animated: digitRollEnabled
                         )
 
                         Spacer()
@@ -2223,7 +2225,8 @@ private struct FullscreenScrubberView: View {
                             text: "-" + formatPlayerSeconds(remaining),
                             font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
                             color: UIColor.white.withAlphaComponent(0.60),
-                            alignment: .right
+                            alignment: .right,
+                            animated: digitRollEnabled
                         )
                     }
 

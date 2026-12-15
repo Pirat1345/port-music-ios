@@ -772,6 +772,7 @@ private struct DesktopLiquidScrubberView: View {
 
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var progress = AudioPlayerProgress.shared
+    @AppStorage("player_digit_roll_enabled") private var digitRollEnabled: Bool = true
     @State private var isScrubbing: Bool = false
     @State private var scrubPosition: Double = 0
 
@@ -802,7 +803,8 @@ private struct DesktopLiquidScrubberView: View {
                     text: formatTime(active),
                     font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
                     color: UIColor.white.withAlphaComponent(0.55),
-                    alignment: .right
+                    alignment: .right,
+                    animated: digitRollEnabled
                 )
                 .frame(minWidth: 34, alignment: .trailing)
 
@@ -838,7 +840,8 @@ private struct DesktopLiquidScrubberView: View {
                     text: "-" + formatTime(max(0, player.duration - active)),
                     font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
                     color: UIColor.white.withAlphaComponent(0.55),
-                    alignment: .left
+                    alignment: .left,
+                    animated: digitRollEnabled
                 )
                 .frame(minWidth: 40, alignment: .leading)
             }
