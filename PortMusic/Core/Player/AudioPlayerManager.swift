@@ -97,7 +97,6 @@ public final class AudioPlayerManager: ObservableObject {
         let item: AVPlayerItem
     }
     public private(set) var lastTransitionDirection: Int = 0
-    private var preloadedNextItems: [String: PreloadedPlayerItem] = [:]
     private let backdropMemoryCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 40
@@ -108,7 +107,6 @@ public final class AudioPlayerManager: ObservableObject {
     private var persistStateWorkItem: DispatchWorkItem? = nil
     private var persistRecentWorkItem: DispatchWorkItem? = nil
     private var playbackReportTask: Task<Void, Never>? = nil
-    private weak var activeObservedItem: AVPlayerItem? = nil
     nonisolated private static let sharedBackdropCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private struct ActiveListenSession {
@@ -143,18 +141,483 @@ public final class AudioPlayerManager: ObservableObject {
         return 10
     }
 
-    // MARK: - Internal Player Properties
-    private var avPlayer: AVQueuePlayer? = nil
-    private var timeObserverToken: Any? = nil
-    private var itemStatusObserver: NSKeyValueObservation? = nil
-    private var itemDurationObserver: NSKeyValueObservation? = nil
-    private var itemBufferObserver: NSKeyValueObservation? = nil
+    // MARK: - Internal Player Engine (Offloaded off Main Thread)
+    private final class AVQueueEngine: @unchecked Sendable {
+        let controlQueue = DispatchQueue(label: "com.portmusic.avplayer.control", qos: .userInteractive)
+        private let stateLock = NSLock()
+        private var _latestGeneration: Int = 0
+        private var _hasPreloadedNextItems: Bool = false
+
+        var player: AVQueuePlayer? = nil
+        var preloadedNextItems: [String: PreloadedPlayerItem] = [:] {
+            didSet {
+                stateLock.lock()
+                _hasPreloadedNextItems = !preloadedNextItems.isEmpty
+                stateLock.unlock()
+            }
+        }
+        weak var activeObservedItem: AVPlayerItem? = nil
+        var timeObserverToken: Any? = nil
+        var itemStatusObserver: NSKeyValueObservation? = nil
+        var itemDurationObserver: NSKeyValueObservation? = nil
+        var itemBufferObserver: NSKeyValueObservation? = nil
+        var endObserverToken: NSObjectProtocol? = nil
+        var failObserverToken: NSObjectProtocol? = nil
+        weak var owner: AudioPlayerManager?
+
+        func bumpGeneration() -> Int {
+            stateLock.lock()
+            _latestGeneration &+= 1
+            let g = _latestGeneration
+            stateLock.unlock()
+            return g
+        }
+
+        func currentGeneration() -> Int {
+            stateLock.lock()
+            let g = _latestGeneration
+            stateLock.unlock()
+            return g
+        }
+
+        var hasPreloadedNextItems: Bool {
+            stateLock.lock()
+            let has = _hasPreloadedNextItems
+            stateLock.unlock()
+            return has
+        }
+
+        func setVolume(_ volume: Float) {
+            let clamped = max(0.0, min(1.0, volume))
+            controlQueue.async { [weak self] in
+                self?.player?.volume = clamped
+            }
+        }
+
+        func cancelItemLoading(_ item: AVPlayerItem?) {
+            item?.asset.cancelLoading()
+        }
+
+        func removeTrailingQueueItems(from player: AVQueuePlayer, cancelLoadingExcept keepItem: AVPlayerItem? = nil) {
+            for item in player.items().dropFirst() {
+                if item !== keepItem {
+                    cancelItemLoading(item)
+                }
+                player.remove(item)
+            }
+        }
+
+        func cleanupObservers(cancelingExcept keepItem: AVPlayerItem? = nil) {
+            itemStatusObserver?.invalidate()
+            itemStatusObserver = nil
+            itemDurationObserver?.invalidate()
+            itemDurationObserver = nil
+            itemBufferObserver?.invalidate()
+            itemBufferObserver = nil
+            if let token = endObserverToken {
+                NotificationCenter.default.removeObserver(token)
+                endObserverToken = nil
+            }
+            if let token = failObserverToken {
+                NotificationCenter.default.removeObserver(token)
+                failObserverToken = nil
+            }
+            if let old = activeObservedItem, old !== keepItem {
+                cancelItemLoading(old)
+            }
+            activeObservedItem = nil
+        }
+
+        private func installPeriodicTimeObserver(on player: AVQueuePlayer) {
+            if let token = timeObserverToken {
+                player.removeTimeObserver(token)
+                timeObserverToken = nil
+            }
+            let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+            timeObserverToken = player.addPeriodicTimeObserver(
+                forInterval: interval,
+                queue: .main
+            ) { [weak self] time in
+                let sec = time.seconds
+                Task { @MainActor [weak self] in
+                    self?.owner?.handlePeriodicTimeTick(seconds: sec)
+                }
+            }
+        }
+
+        private func observeItem(_ item: AVPlayerItem, trackId: String, isLive: Bool, generation: Int) {
+            itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
+                guard let self else { return }
+                self.controlQueue.async { [weak self] in
+                    guard let self,
+                          self.currentGeneration() == generation,
+                          self.activeObservedItem === observedItem else { return }
+                    let status = observedItem.status
+                    let dur = observedItem.duration.seconds
+                    let err = observedItem.error
+                    Task { @MainActor [weak owner = self.owner] in
+                        owner?.onEngineItemStatusChanged(
+                            generation: generation,
+                            status: status,
+                            durationSeconds: dur,
+                            error: err
+                        )
+                    }
+                }
+            }
+
+            itemDurationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self] observedItem, _ in
+                guard let self else { return }
+                self.controlQueue.async { [weak self] in
+                    guard let self,
+                          self.currentGeneration() == generation,
+                          self.activeObservedItem === observedItem else { return }
+                    let dur = observedItem.duration.seconds
+                    Task { @MainActor [weak owner = self.owner] in
+                        owner?.onEngineItemDurationChanged(generation: generation, durationSeconds: dur)
+                    }
+                }
+            }
+
+            itemBufferObserver = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] observedItem, _ in
+                guard let self else { return }
+                self.controlQueue.async { [weak self] in
+                    guard let self,
+                          self.currentGeneration() == generation,
+                          self.activeObservedItem === observedItem else { return }
+                    let likely = observedItem.isPlaybackLikelyToKeepUp
+                    let status = observedItem.status
+                    Task { @MainActor [weak owner = self.owner] in
+                        owner?.onEngineItemBufferChanged(generation: generation, likelyToKeepUp: likely, status: status)
+                    }
+                }
+            }
+
+            endObserverToken = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: nil
+            ) { [weak self] notification in
+                guard let self else { return }
+                let endedItem = notification.object as? AVPlayerItem
+                let rawPos = endedItem?.currentTime().seconds
+                let rawDur = endedItem?.duration.seconds
+                let err = endedItem?.error
+                let capturedPos = (rawPos?.isFinite == true) ? rawPos : nil
+                let capturedDur = (rawDur?.isFinite == true) ? rawDur : nil
+                self.controlQueue.async { [weak self] in
+                    guard let self,
+                          self.currentGeneration() == generation,
+                          let endedItem,
+                          self.activeObservedItem === endedItem else { return }
+                    Task { @MainActor [weak owner = self.owner] in
+                        owner?.handleNaturalTrackEnd(
+                            generation: generation,
+                            capturedPosition: capturedPos,
+                            capturedItemDuration: capturedDur,
+                            itemError: err
+                        )
+                    }
+                }
+            }
+
+            failObserverToken = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: item,
+                queue: nil
+            ) { [weak self] notification in
+                guard let self else { return }
+                let failedItem = notification.object as? AVPlayerItem
+                let failError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                let rawPos = failedItem?.currentTime().seconds
+                let capturedPos = (rawPos?.isFinite == true) ? rawPos : nil
+                self.controlQueue.async { [weak self] in
+                    guard let self,
+                          self.currentGeneration() == generation,
+                          let failedItem,
+                          self.activeObservedItem === failedItem else { return }
+                    Task { @MainActor [weak owner = self.owner] in
+                        owner?.handleStreamFailedToEnd(
+                            generation: generation,
+                            capturedPosition: capturedPos,
+                            error: failError
+                        )
+                    }
+                }
+            }
+        }
+
+        func play(
+            trackId: String,
+            isLive: Bool,
+            playbackURL: URL,
+            isOffline: Bool,
+            resolvedQualityKey: String,
+            allowsCellular: Bool,
+            generation: Int
+        ) {
+            controlQueue.async { [weak self] in
+                guard let self, self.currentGeneration() == generation else { return }
+
+                let playerItem: AVPlayerItem
+                let reusedPreload = self.preloadedNextItems.removeValue(forKey: trackId)
+                if let pre = reusedPreload,
+                   pre.isOffline == isOffline,
+                   pre.qualityKey == resolvedQualityKey,
+                   pre.item.status != .failed,
+                   pre.item.error == nil {
+                    playerItem = pre.item
+                } else {
+                    self.cancelItemLoading(reusedPreload?.item)
+                    if isOffline {
+                        playerItem = AVPlayerItem(url: playbackURL)
+                    } else {
+                        let asset = AVURLAsset(
+                            url: playbackURL,
+                            options: [AVURLAssetAllowsCellularAccessKey: allowsCellular]
+                        )
+                        playerItem = AVPlayerItem(asset: asset)
+                    }
+                    playerItem.preferredForwardBufferDuration = 6.0
+                }
+
+                // Pruefen ob waehrend Item-Erzeugung schon weiter-geskippt wurde
+                guard self.currentGeneration() == generation else {
+                    if self.player?.items().contains(where: { $0 === playerItem }) != true {
+                        self.cancelItemLoading(playerItem)
+                    }
+                    return
+                }
+
+                self.cleanupObservers(cancelingExcept: playerItem)
+                self.activeObservedItem = playerItem
+                self.observeItem(playerItem, trackId: trackId, isLive: isLive, generation: generation)
+
+                if let existing = self.player {
+                    if existing.currentItem === playerItem {
+                        self.removeTrailingQueueItems(from: existing)
+                    } else if existing.items().dropFirst().first === playerItem,
+                              playerItem.status == .readyToPlay {
+                        for item in existing.items().dropFirst(2) {
+                            self.cancelItemLoading(item)
+                            existing.remove(item)
+                        }
+                        self.cancelItemLoading(existing.currentItem)
+                        existing.advanceToNextItem()
+                    } else {
+                        existing.pause()
+                        if existing.currentItem !== playerItem {
+                            self.cancelItemLoading(existing.currentItem)
+                        }
+                        self.removeTrailingQueueItems(from: existing, cancelLoadingExcept: playerItem)
+                        existing.replaceCurrentItem(with: playerItem)
+                    }
+                } else {
+                    let newPlayer = AVQueuePlayer(playerItem: playerItem)
+                    newPlayer.automaticallyWaitsToMinimizeStalling = true
+                    newPlayer.allowsExternalPlayback = true
+                    self.player = newPlayer
+                    self.installPeriodicTimeObserver(on: newPlayer)
+                }
+
+                self.player?.play()
+
+                let isReady = (playerItem.status == .readyToPlay)
+                let likelyKeepUp = playerItem.isPlaybackLikelyToKeepUp
+                let preDur = playerItem.duration.seconds
+                let itemErr = playerItem.error
+
+                Task { @MainActor [weak owner = self.owner] in
+                    owner?.onEnginePlaybackActivated(
+                        generation: generation,
+                        trackId: trackId,
+                        isLive: isLive,
+                        isOffline: isOffline,
+                        isReady: isReady,
+                        likelyKeepUp: likelyKeepUp,
+                        durationSeconds: preDur,
+                        error: itemErr
+                    )
+                }
+            }
+        }
+
+        func resume(generation: Int) {
+            controlQueue.async { [weak self] in
+                guard let self, self.currentGeneration() == generation else { return }
+                self.player?.play()
+            }
+        }
+
+        func pause(generation: Int) {
+            controlQueue.async { [weak self] in
+                guard let self, self.currentGeneration() == generation else { return }
+                self.player?.pause()
+            }
+        }
+
+        func seek(to targetSeconds: Double, generation: Int) {
+            let time = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+            let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+            controlQueue.async { [weak self] in
+                guard let self, self.currentGeneration() == generation, let player = self.player else { return }
+                player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak owner = self.owner] _ in
+                    Task { @MainActor [weak owner] in
+                        owner?.updateNowPlayingInfo()
+                    }
+                }
+            }
+        }
+
+        func clearPreloadedItems(keepOfflineOnly: Bool) {
+            controlQueue.async { [weak self] in
+                guard let self else { return }
+                if keepOfflineOnly {
+                    for (key, entry) in self.preloadedNextItems where !entry.isOffline {
+                        self.cancelItemLoading(entry.item)
+                        self.preloadedNextItems.removeValue(forKey: key)
+                    }
+                    if let player = self.player {
+                        for item in player.items().dropFirst() {
+                            let isKept = self.preloadedNextItems.values.contains { $0.item === item }
+                            if !isKept {
+                                self.cancelItemLoading(item)
+                                player.remove(item)
+                            }
+                        }
+                    }
+                } else {
+                    for entry in self.preloadedNextItems.values {
+                        self.cancelItemLoading(entry.item)
+                    }
+                    self.preloadedNextItems.removeAll()
+                    if let player = self.player {
+                        self.removeTrailingQueueItems(from: player)
+                    }
+                }
+            }
+        }
+
+        func stopAndClear(resetPlayer: Bool, keepOfflinePreloads: Bool, generation: Int) {
+            controlQueue.async { [weak self] in
+                guard let self else { return }
+                if keepOfflinePreloads {
+                    for (key, entry) in self.preloadedNextItems where !entry.isOffline {
+                        self.cancelItemLoading(entry.item)
+                        self.preloadedNextItems.removeValue(forKey: key)
+                    }
+                } else {
+                    for entry in self.preloadedNextItems.values {
+                        self.cancelItemLoading(entry.item)
+                    }
+                    self.preloadedNextItems.removeAll()
+                }
+
+                self.player?.pause()
+                self.cleanupObservers(cancelingExcept: nil)
+                if let p = self.player {
+                    self.removeTrailingQueueItems(from: p)
+                    self.cancelItemLoading(p.currentItem)
+                    p.replaceCurrentItem(with: nil)
+                    if resetPlayer {
+                        if let token = self.timeObserverToken {
+                            p.removeTimeObserver(token)
+                            self.timeObserverToken = nil
+                        }
+                        self.player = nil
+                    }
+                }
+            }
+        }
+
+        func prebufferNextTrack(
+            trackId: String,
+            isOffline: Bool,
+            targetURL: URL,
+            targetQuality: String,
+            isDataSaver: Bool,
+            allowsCellular: Bool,
+            generation: Int
+        ) {
+            controlQueue.async { [weak self] in
+                guard let self, self.currentGeneration() == generation else { return }
+
+                for (key, entry) in self.preloadedNextItems where key != trackId {
+                    self.cancelItemLoading(entry.item)
+                    self.preloadedNextItems.removeValue(forKey: key)
+                }
+
+                let primaryPre: PreloadedPlayerItem
+                if let existing = self.preloadedNextItems[trackId],
+                   existing.isOffline == isOffline,
+                   existing.qualityKey == targetQuality,
+                   existing.item.status != .failed,
+                   existing.item.error == nil {
+                    primaryPre = existing
+                } else {
+                    if let stale = self.preloadedNextItems.removeValue(forKey: trackId) {
+                        self.cancelItemLoading(stale.item)
+                        if let p = self.player, p.items().contains(where: { $0 === stale.item && $0 !== p.currentItem }) {
+                            p.remove(stale.item)
+                        }
+                    }
+
+                    let item: AVPlayerItem
+                    if isOffline {
+                        item = AVPlayerItem(url: targetURL)
+                        item.preferredForwardBufferDuration = 6.0
+                    } else {
+                        let asset = AVURLAsset(
+                            url: targetURL,
+                            options: [AVURLAssetAllowsCellularAccessKey: allowsCellular]
+                        )
+                        asset.loadValuesAsynchronously(forKeys: ["playable"], completionHandler: nil)
+                        item = AVPlayerItem(asset: asset)
+                        if isDataSaver {
+                            item.preferredPeakBitRate = 96_000
+                            item.preferredForwardBufferDuration = 12.0
+                        } else {
+                            item.preferredForwardBufferDuration = 6.0
+                        }
+                    }
+                    let pre = PreloadedPlayerItem(
+                        trackId: trackId,
+                        qualityKey: targetQuality,
+                        isOffline: isOffline,
+                        item: item
+                    )
+                    self.preloadedNextItems[trackId] = pre
+                    primaryPre = pre
+                }
+
+                if let player = self.player,
+                   let currentItem = player.currentItem,
+                   primaryPre.item !== currentItem,
+                   (isOffline || currentItem.status == .readyToPlay) {
+                    if player.items().dropFirst().first !== primaryPre.item {
+                        self.removeTrailingQueueItems(from: player)
+                        if !player.items().contains(where: { $0 === primaryPre.item }),
+                           player.canInsert(primaryPre.item, after: currentItem) {
+                            player.insert(primaryPre.item, after: currentItem)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private let engine = AVQueueEngine()
+    private var latestEngineGeneration: Int = 0
+    private var isEngineItemActivated: Bool = false
+    private var hasPreparedEngineItem: Bool = false
+    private var isEngineItemLikelyToKeepUp: Bool = false
+    private var lastEngineItemError: Error? = nil
     @Published public private(set) var nowPlayingArtwork: UIImage? = nil
     @Published public private(set) var nowPlayingBlurredBackdrop: UIImage? = nil
     private var hasActivatedAudioSession: Bool = false
 
     public func setVolume(_ volume: Float) {
-        avPlayer?.volume = max(0.0, min(1.0, volume))
+        engine.setVolume(volume)
     }
 
     private let lastPlayedTrackKey = "port_music_last_played_track"
@@ -163,6 +626,7 @@ public final class AudioPlayerManager: ObservableObject {
     private let lastPlayedQueueKey = "port_music_last_played_queue"
 
     private init() {
+        engine.owner = self
         setupAudioSession()
         setupRemoteCommandCenter()
         loadPersistedRecentTracks()
@@ -350,17 +814,13 @@ public final class AudioPlayerManager: ObservableObject {
         persistStateWorkItem = nil
         persistRecentWorkItem?.cancel()
         persistRecentWorkItem = nil
-        avPlayer?.pause()
-        if let token = timeObserverToken, let p = avPlayer {
-            p.removeTimeObserver(token)
-        }
-        timeObserverToken = nil
-        itemStatusObserver = nil
-        itemDurationObserver = nil
-        itemBufferObserver = nil
-        activeObservedItem = nil
-        avPlayer?.replaceCurrentItem(with: nil)
-        avPlayer = nil
+        let gen = engine.bumpGeneration()
+        latestEngineGeneration = gen
+        isEngineItemActivated = false
+        hasPreparedEngineItem = false
+        isEngineItemLikelyToKeepUp = false
+        lastEngineItemError = nil
+        engine.stopAndClear(resetPlayer: true, keepOfflinePreloads: false, generation: gen)
 
         currentTrack = nil
         isPlaying = false
@@ -388,7 +848,6 @@ public final class AudioPlayerManager: ObservableObject {
         bufferingGraceWorkItem = nil
         nowPlayingArtwork = nil
         nowPlayingBlurredBackdrop = nil
-        clearPreloadedItems(keepOfflineOnly: false)
         playbackReportTask?.cancel()
         playbackReportTask = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -612,7 +1071,7 @@ public final class AudioPlayerManager: ObservableObject {
         bufferingGraceWorkItem = nil
         autoplayGeneration &+= 1
         isExtendingAutoplay = false
-        clearPreloadedItems(keepOfflineOnly: true)
+        engine.clearPreloadedItems(keepOfflineOnly: true)
 
         if let current = currentTrack,
            !current.isLive,
@@ -621,10 +1080,13 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        avPlayer?.pause()
-        avPlayer?.currentItem?.asset.cancelLoading()
-        avPlayer?.replaceCurrentItem(with: nil)
-        cleanupCurrentItem()
+        let gen = engine.bumpGeneration()
+        latestEngineGeneration = gen
+        isEngineItemActivated = false
+        hasPreparedEngineItem = false
+        isEngineItemLikelyToKeepUp = false
+        lastEngineItemError = nil
+        engine.stopAndClear(resetPlayer: false, keepOfflinePreloads: true, generation: gen)
         self.isPlaying = false
         self.isBuffering = false
         self.isPlayingOffline = false
@@ -633,13 +1095,19 @@ public final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Jam Integration Bridge
     public func pauseAndPrepareForJam() {
+        skipTimerWorkItem?.cancel()
+        skipTimerWorkItem = nil
         prebufferDebounceWorkItem?.cancel()
         prebufferDebounceWorkItem = nil
-        avPlayer?.pause()
-        cancelItemLoading(avPlayer?.currentItem)
-        clearTrailingQueueItems(except: nil)
-        avPlayer?.replaceCurrentItem(with: nil)
-        cleanupCurrentItem()
+        bufferingGraceWorkItem?.cancel()
+        bufferingGraceWorkItem = nil
+        let gen = engine.bumpGeneration()
+        latestEngineGeneration = gen
+        isEngineItemActivated = false
+        hasPreparedEngineItem = false
+        isEngineItemLikelyToKeepUp = false
+        lastEngineItemError = nil
+        engine.stopAndClear(resetPlayer: false, keepOfflinePreloads: false, generation: gen)
         self.isPlaying = false
         self.isBuffering = false
         self.isPlayingOffline = false
@@ -929,85 +1397,23 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        let playerItem: AVPlayerItem
-        let reusedPreload = preloadedNextItems.removeValue(forKey: track.id)
-        if let pre = reusedPreload,
-           pre.isOffline == isOfflinePlayback,
-           pre.qualityKey == resolvedQualityKey,
-           pre.item.status != .failed,
-           pre.item.error == nil {
-            playerItem = pre.item
-            if playerItem.status == .readyToPlay {
-                self.isBuffering = false
-                let preDur = playerItem.duration.seconds
-                if !track.isLive {
-                    let resolved = resolveAuthoritativeDuration(knownTrack: track, audioDuration: preDur)
-                    if resolved > 0 && (self.duration <= 0 || self.duration > resolved * 1.7) {
-                        self.duration = resolved
-                    }
-                }
-            }
-        } else {
-            cancelItemLoading(reusedPreload?.item)
-            if isPlayingOffline {
-                playerItem = AVPlayerItem(url: playbackURL)
-            } else {
-                let asset = AVURLAsset(
-                    url: playbackURL,
-                    options: [AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic]
-                )
-                playerItem = AVPlayerItem(asset: asset)
-            }
-            playerItem.preferredForwardBufferDuration = 6.0
-        }
+        let gen = engine.bumpGeneration()
+        self.latestEngineGeneration = gen
+        self.isEngineItemActivated = false
+        self.hasPreparedEngineItem = true
+        self.isEngineItemLikelyToKeepUp = isOfflinePlayback
+        self.lastEngineItemError = nil
+        skipTimerWorkItem?.cancel()
+        skipTimerWorkItem = nil
 
-        cleanupCurrentItem(cancelingCurrentExcept: playerItem)
-        self.activeObservedItem = playerItem
-        observePlayerItem(playerItem)
-
-        if let existing = avPlayer {
-            if existing.currentItem === playerItem {
-                // Bereits von AVQueuePlayer vorab weitergeschaltet
-                removeTrailingQueueItems(from: existing)
-            } else if existing.items().dropFirst().first === playerItem,
-                      playerItem.status == .readyToPlay {
-                for item in existing.items().dropFirst(2) {
-                    cancelItemLoading(item)
-                    existing.remove(item)
-                }
-                cancelItemLoading(existing.currentItem)
-                existing.advanceToNextItem()
-            } else {
-                if existing.currentItem !== playerItem {
-                    cancelItemLoading(existing.currentItem)
-                }
-                // Alle nachfolgenden Queue-Items restlos entfernen (auch playerItem selbst, falls noch im AVQueuePlayer),
-                // bevor replaceCurrentItem(with:) aufgerufen wird.
-                for item in existing.items().dropFirst() {
-                    if item !== playerItem {
-                        cancelItemLoading(item)
-                    }
-                    existing.remove(item)
-                }
-                existing.replaceCurrentItem(with: playerItem)
-            }
-        } else {
-            let newPlayer = AVQueuePlayer(playerItem: playerItem)
-            newPlayer.automaticallyWaitsToMinimizeStalling = true
-            newPlayer.allowsExternalPlayback = true
-            self.avPlayer = newPlayer
-            setupTimeObserver()
-        }
-
-        if isOfflinePlayback || playerItem.status == .readyToPlay || playerItem.isPlaybackLikelyToKeepUp {
+        if isOfflinePlayback {
             bufferingGraceWorkItem?.cancel()
             bufferingGraceWorkItem = nil
             self.isBuffering = false
         } else {
-            scheduleBufferingIndicatorIfNeeded(for: playerItem)
+            scheduleBufferingIndicatorIfNeeded(forGeneration: gen)
         }
 
-        avPlayer?.play()
         self.isPlaying = true
         if var sess = self.activeListenSession, sess.track.id == track.id {
             sess.lastObservedPlayerSec = self.currentTime
@@ -1015,28 +1421,21 @@ public final class AudioPlayerManager: ObservableObject {
         }
 
         loadArtwork(from: track.coverUrl)
-
-        // Prebuffer/Prefetch leicht verzoegert starten, damit schnelles Doppel-Skippen
-        // weder AVURLAssets noch Server-Requests unnoetig stapelt oder den Main-Thread blockiert.
-        scheduleDeferredPrebufferAndPrefetch(serverURL: effectiveServerURL, delay: isOfflinePlayback ? 0.25 : 0.85)
         updateNowPlayingInfo()
 
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(playerItemDidReachEnd),
-            name: .AVPlayerItemDidPlayToEndTime,
-            object: playerItem
-        )
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(playerItemDidFailToEnd),
-            name: .AVPlayerItemFailedToPlayToEndTime,
-            object: playerItem
+        engine.play(
+            trackId: track.id,
+            isLive: track.isLive,
+            playbackURL: playbackURL,
+            isOffline: isOfflinePlayback,
+            resolvedQualityKey: resolvedQualityKey,
+            allowsCellular: PortNetworkFirewall.shared.allowsCellularTraffic,
+            generation: gen
         )
 
-        armSkipTimeoutIfNeeded(for: track, item: playerItem)
+        // Prebuffer/Prefetch leicht verzoegert starten, damit schnelles Doppel-Skippen
+        // weder AVURLAssets noch Server-Requests unnoetig stapelt.
+        scheduleDeferredPrebufferAndPrefetch(serverURL: effectiveServerURL, delay: isOfflinePlayback ? 0.25 : 0.85)
     }
 
     private var isExternalNextSongRecommendationsEnabled: Bool {
@@ -1187,7 +1586,7 @@ public final class AudioPlayerManager: ObservableObject {
             }
             return
         }
-        guard let player = avPlayer else {
+        guard hasPreparedEngineItem else {
             if let current = currentTrack {
                 let startPos = self.currentTime
                 let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
@@ -1204,7 +1603,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
         ensureAudioSessionActive()
         self.isPlaying = true
-        player.play()
+        engine.resume(generation: latestEngineGeneration)
         if var sess = self.activeListenSession, sess.track.id == currentTrack?.id {
             sess.lastObservedPlayerSec = self.currentTime
             self.activeListenSession = sess
@@ -1219,9 +1618,10 @@ public final class AudioPlayerManager: ObservableObject {
             }
             return
         }
-        guard let player = avPlayer else { return }
+        guard hasPreparedEngineItem else { return }
         self.isPlaying = false
-        player.pause()
+        self.isBuffering = false
+        engine.pause(generation: latestEngineGeneration)
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
         commitActiveListenSegment(syncIfOnline: true)
@@ -1375,6 +1775,7 @@ public final class AudioPlayerManager: ObservableObject {
     private func extendAutoplayQueueAndPlayNext(serverURL: String) {
         guard !isExtendingAutoplay, currentTrack?.isDeviceLocal != true else { return }
         isExtendingAutoplay = true
+        self.isBuffering = true
         let gen = self.autoplayGeneration
         let seedTrackId = self.currentTrack?.id
         let rawSeedTrack = self.currentTrack
@@ -1701,17 +2102,11 @@ public final class AudioPlayerManager: ObservableObject {
             handledEndForCurrentItem = false
         }
 
-        let time = CMTime(seconds: clamped, preferredTimescale: 600)
-        let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
         if var sess = activeListenSession, sess.track.id == currentTrack?.id {
             sess.lastObservedPlayerSec = clamped
             activeListenSession = sess
         }
-        avPlayer?.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.updateNowPlayingInfo()
-            }
-        }
+        engine.seek(to: clamped, generation: latestEngineGeneration)
     }
 
     private func rearmNextTrackPrebufferAfterQueueMutation() {
@@ -1857,176 +2252,178 @@ public final class AudioPlayerManager: ObservableObject {
         play(track: first, from: targetQueue, serverURL: activeURL, sourceContext: sourceContext, queueId: queueId)
     }
 
-    // MARK: - Player Observers
-    private func observePlayerItem(_ item: AVPlayerItem) {
-        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
-            Task { @MainActor [weak self] in
-                guard let self = self, self.activeObservedItem === observedItem else { return }
-                switch observedItem.status {
-                case .readyToPlay:
-                    self.skipTimerWorkItem?.cancel()
-                    self.skipTimerWorkItem = nil
-                    self.bufferingGraceWorkItem?.cancel()
-                    self.bufferingGraceWorkItem = nil
-                    self.consecutiveFailureSkips = 0
-                    self.isBuffering = false
-                    let dur = observedItem.duration.seconds
-                    if self.currentTrack?.isLive != true {
-                        let resolved = self.resolveAuthoritativeDuration(knownTrack: self.currentTrack, audioDuration: dur)
-                        if resolved > 0 && (self.duration <= 0 || self.duration > resolved * 1.7) {
-                            self.duration = resolved
-                        }
-                    }
-                    if let seekTarget = self.pendingSeekTime {
-                        self.pendingSeekTime = nil
-                        self.seek(to: seekTarget)
-                    }
-                    self.updateNowPlayingInfo()
-                    let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
-                    if !PortNetworkFirewall.shared.isDataSaverActive,
-                       self.prebufferDebounceWorkItem == nil,
-                       self.preloadedNextItems.isEmpty {
-                        self.scheduleDeferredPrebufferAndPrefetch(serverURL: effUrl, delay: 0.35)
-                    }
-                case .failed:
-                    self.skipTimerWorkItem?.cancel()
-                    self.skipTimerWorkItem = nil
-                    self.isBuffering = false
-                    print("AudioPlayerManager: Item failed to play: \(String(describing: observedItem.error))")
-                    guard self.isPlaying, let failedTrack = self.currentTrack else { return }
-                    self.handlePlaybackFailure(failedTrack: failedTrack, error: observedItem.error)
-                case .unknown:
-                    break
-                @unknown default:
-                    break
-                }
+    // MARK: - Player Observers & Engine Callbacks
+    private func onEnginePlaybackActivated(
+        generation: Int,
+        trackId: String,
+        isLive: Bool,
+        isOffline: Bool,
+        isReady: Bool,
+        likelyKeepUp: Bool,
+        durationSeconds: Double,
+        error: Error?
+    ) {
+        guard generation == self.latestEngineGeneration, self.currentTrack?.id == trackId else { return }
+        self.isEngineItemActivated = true
+        self.lastEngineItemError = error
+        self.isEngineItemLikelyToKeepUp = isOffline || isReady || likelyKeepUp
+
+        if isOffline || isReady || likelyKeepUp {
+            self.bufferingGraceWorkItem?.cancel()
+            self.bufferingGraceWorkItem = nil
+            self.isBuffering = false
+        }
+
+        if isReady && !isLive {
+            let resolved = resolveAuthoritativeDuration(knownTrack: self.currentTrack, audioDuration: durationSeconds)
+            if resolved > 0 && (self.duration <= 0 || self.duration > resolved * 1.7) {
+                self.duration = resolved
+                self.updateNowPlayingInfo()
+            }
+            if let seekTarget = self.pendingSeekTime {
+                self.pendingSeekTime = nil
+                self.seek(to: seekTarget)
             }
         }
 
-        itemDurationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self] observedItem, _ in
-            Task { @MainActor [weak self] in
-                guard let self = self, self.activeObservedItem === observedItem else { return }
-                let dur = observedItem.duration.seconds
-                let resolved = self.resolveAuthoritativeDuration(knownTrack: self.currentTrack, audioDuration: dur)
+        if !isOffline && !isLive, let track = self.currentTrack {
+            self.armSkipTimeoutIfNeeded(for: track, generation: generation)
+        }
+    }
+
+    private func onEngineItemStatusChanged(
+        generation: Int,
+        status: AVPlayerItem.Status,
+        durationSeconds: Double,
+        error: Error?
+    ) {
+        guard generation == self.latestEngineGeneration else { return }
+        self.lastEngineItemError = error
+        switch status {
+        case .readyToPlay:
+            self.skipTimerWorkItem?.cancel()
+            self.skipTimerWorkItem = nil
+            self.bufferingGraceWorkItem?.cancel()
+            self.bufferingGraceWorkItem = nil
+            self.consecutiveFailureSkips = 0
+            self.isEngineItemLikelyToKeepUp = true
+            self.isBuffering = false
+            if self.currentTrack?.isLive != true {
+                let resolved = self.resolveAuthoritativeDuration(knownTrack: self.currentTrack, audioDuration: durationSeconds)
                 if resolved > 0 && (self.duration <= 0 || self.duration > resolved * 1.7) {
                     self.duration = resolved
-                    self.updateNowPlayingInfo()
                 }
             }
-        }
-
-        itemBufferObserver = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] observedItem, _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.activeObservedItem === observedItem else { return }
-                if observedItem.isPlaybackLikelyToKeepUp {
-                    self.bufferingGraceWorkItem?.cancel()
-                    self.bufferingGraceWorkItem = nil
-                    self.isBuffering = false
-                } else if self.isPlaying {
-                    self.scheduleBufferingIndicatorIfNeeded(for: observedItem)
-                }
+            if let seekTarget = self.pendingSeekTime {
+                self.pendingSeekTime = nil
+                self.seek(to: seekTarget)
             }
+            self.updateNowPlayingInfo()
+            let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
+            if !PortNetworkFirewall.shared.isDataSaverActive,
+               self.prebufferDebounceWorkItem == nil,
+               !self.engine.hasPreloadedNextItems {
+                self.scheduleDeferredPrebufferAndPrefetch(serverURL: effUrl, delay: 0.35)
+            }
+        case .failed:
+            self.skipTimerWorkItem?.cancel()
+            self.skipTimerWorkItem = nil
+            self.isBuffering = false
+            print("AudioPlayerManager: Item failed to play: \(String(describing: error))")
+            guard self.isPlaying, let failedTrack = self.currentTrack else { return }
+            self.handlePlaybackFailure(failedTrack: failedTrack, error: error)
+        case .unknown:
+            break
+        @unknown default:
+            break
         }
     }
 
-    private func setupTimeObserver() {
-        if let token = timeObserverToken {
-            avPlayer?.removeTimeObserver(token)
-            timeObserverToken = nil
+    private func onEngineItemDurationChanged(generation: Int, durationSeconds: Double) {
+        guard generation == self.latestEngineGeneration else { return }
+        let resolved = self.resolveAuthoritativeDuration(knownTrack: self.currentTrack, audioDuration: durationSeconds)
+        if resolved > 0 && (self.duration <= 0 || self.duration > resolved * 1.7) {
+            self.duration = resolved
+            self.updateNowPlayingInfo()
         }
+    }
 
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserverToken = avPlayer?.addPeriodicTimeObserver(
-            forInterval: interval,
-            queue: .main
-        ) { [weak self] time in
-            guard let self = self else { return }
-            let sec = time.seconds
-            if !sec.isNaN {
-                self.currentTime = sec
-                if var sess = self.activeListenSession, sess.track.id == self.currentTrack?.id {
-                    if self.isPlaying && !self.isBuffering {
-                        let delta = sec - sess.lastObservedPlayerSec
-                        if delta > 0.0 && delta <= 1.5 {
-                            sess.activeListenedSec += delta
-                        }
-                        sess.lastObservedPlayerSec = sec
+    private func onEngineItemBufferChanged(generation: Int, likelyToKeepUp: Bool, status: AVPlayerItem.Status) {
+        guard generation == self.latestEngineGeneration else { return }
+        self.isEngineItemLikelyToKeepUp = likelyToKeepUp || (status == .readyToPlay)
+        if likelyToKeepUp {
+            self.bufferingGraceWorkItem?.cancel()
+            self.bufferingGraceWorkItem = nil
+            self.isBuffering = false
+        } else if self.isPlaying {
+            self.scheduleBufferingIndicatorIfNeeded(forGeneration: generation)
+        }
+    }
 
-                        if !sess.track.isLive && !sess.hasPromotedToRecent && sess.activeListenedSec >= 30.0 {
-                            sess.hasPromotedToRecent = true
-                            sess.lastCheckpointSentSec = sess.activeListenedSec
-                            self.activeListenSession = sess
-                            self.promoteTrackToRecentHistory(sess.track)
-                            self.lastQualifiedSeedTrack = sess.track
-                            self.sessionEarlySkippedIds.remove(sess.track.id)
-                            self.consecutiveEarlySkips = 0
-                            self.recentEarlySkipArtists.removeAll()
-                            self.enqueueSessionEvent(sess, isComplete: false, syncIfOnline: true)
-                        } else if sess.activeListenedSec >= 30.0 && (sess.activeListenedSec - sess.lastCheckpointSentSec >= 30.0) {
-                            sess.lastCheckpointSentSec = sess.activeListenedSec
-                            self.activeListenSession = sess
-                            self.enqueueSessionEvent(sess, isComplete: false, syncIfOnline: true)
-                        } else {
-                            self.activeListenSession = sess
-                        }
+    private func handlePeriodicTimeTick(seconds sec: Double) {
+        guard self.isEngineItemActivated, !sec.isNaN else { return }
+        self.currentTime = sec
+        if var sess = self.activeListenSession, sess.track.id == self.currentTrack?.id {
+            if self.isPlaying && !self.isBuffering {
+                let delta = sec - sess.lastObservedPlayerSec
+                if delta > 0.0 && delta <= 1.5 {
+                    sess.activeListenedSec += delta
+                }
+                sess.lastObservedPlayerSec = sec
 
-                        // Data-Saver-Prebuffering: erst 12s vor Songende (oder nach >= 30s bei fehlender Gesamtdauer)
-                        if PortNetworkFirewall.shared.isDataSaverActive,
-                           self.preloadedNextItems.isEmpty,
-                           let cur = self.currentTrack, !cur.isLive {
-                            let inLateWindow = (self.duration > 15.0 && (self.duration - sec) <= 12.0)
-                                || (self.duration <= 15.0 && sess.activeListenedSec >= 30.0)
-                            if inLateWindow {
-                                let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
-                                self.prepareNextTrackPrebufferIfNeeded(serverURL: effUrl, forceForDataSaverWindow: true)
-                            }
-                        }
-                    } else {
-                        sess.lastObservedPlayerSec = sec
-                        self.activeListenSession = sess
+                if !sess.track.isLive && !sess.hasPromotedToRecent && sess.activeListenedSec >= 30.0 {
+                    sess.hasPromotedToRecent = true
+                    sess.lastCheckpointSentSec = sess.activeListenedSec
+                    self.activeListenSession = sess
+                    self.promoteTrackToRecentHistory(sess.track)
+                    self.lastQualifiedSeedTrack = sess.track
+                    self.sessionEarlySkippedIds.remove(sess.track.id)
+                    self.consecutiveEarlySkips = 0
+                    self.recentEarlySkipArtists.removeAll()
+                    self.enqueueSessionEvent(sess, isComplete: false, syncIfOnline: true)
+                } else if sess.activeListenedSec >= 30.0 && (sess.activeListenedSec - sess.lastCheckpointSentSec >= 30.0) {
+                    sess.lastCheckpointSentSec = sess.activeListenedSec
+                    self.activeListenSession = sess
+                    self.enqueueSessionEvent(sess, isComplete: false, syncIfOnline: true)
+                } else {
+                    self.activeListenSession = sess
+                }
+
+                // Data-Saver-Prebuffering: erst 12s vor Songende (oder nach >= 30s bei fehlender Gesamtdauer)
+                if PortNetworkFirewall.shared.isDataSaverActive,
+                   !self.engine.hasPreloadedNextItems,
+                   let cur = self.currentTrack, !cur.isLive {
+                    let inLateWindow = (self.duration > 15.0 && (self.duration - sec) <= 12.0)
+                        || (self.duration <= 15.0 && sess.activeListenedSec >= 30.0)
+                    if inLateWindow {
+                        let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
+                        self.prepareNextTrackPrebufferIfNeeded(serverURL: effUrl, forceForDataSaverWindow: true)
                     }
                 }
-                if let track = self.currentTrack, self.isPlaying {
-                    PodcastProgressStore.shared.recordProgress(
-                        track: track,
-                        positionSeconds: sec,
-                        durationSeconds: self.duration
-                    )
-                }
-                // Automatischer Übergang zum nächsten Track exakt einmalig beim Songende (kein Mehrfach-Trigger beim Autoplay-Laden)
-                if !self.handledEndForCurrentItem && self.isPlaying && self.currentTrack?.isLive != true && self.duration > 1.0 && self.currentTime >= self.duration - 0.35 {
-                    self.handleNaturalTrackEnd(
-                        endedItem: self.avPlayer?.currentItem,
-                        capturedPosition: self.currentTime,
-                        capturedItemDuration: self.duration
-                    )
-                    return
-                }
+            } else {
+                sess.lastObservedPlayerSec = sec
+                self.activeListenSession = sess
             }
         }
-    }
-
-    private func cancelItemLoading(_ item: AVPlayerItem?) {
-        guard let item else { return }
-        item.asset.cancelLoading()
-    }
-
-    private func cleanupCurrentItem(cancelingCurrentExcept keepItem: AVPlayerItem? = nil) {
-        skipTimerWorkItem?.cancel()
-        skipTimerWorkItem = nil
-        itemStatusObserver?.invalidate()
-        itemStatusObserver = nil
-        itemDurationObserver?.invalidate()
-        itemDurationObserver = nil
-        itemBufferObserver?.invalidate()
-        itemBufferObserver = nil
-        if let old = activeObservedItem, old !== keepItem {
-            cancelItemLoading(old)
+        if let track = self.currentTrack, self.isPlaying {
+            PodcastProgressStore.shared.recordProgress(
+                track: track,
+                positionSeconds: sec,
+                durationSeconds: self.duration
+            )
         }
-        activeObservedItem = nil
+        // Automatischer Übergang zum nächsten Track exakt einmalig beim Songende (kein Mehrfach-Trigger beim Autoplay-Laden)
+        if !self.handledEndForCurrentItem && self.isPlaying && self.currentTrack?.isLive != true && self.duration > 1.0 && self.currentTime >= self.duration - 0.35 {
+            self.handleNaturalTrackEnd(
+                generation: self.latestEngineGeneration,
+                capturedPosition: self.currentTime,
+                capturedItemDuration: self.duration,
+                itemError: nil
+            )
+        }
     }
 
-    private func armSkipTimeoutIfNeeded(for track: Track, item: AVPlayerItem) {
+    private func armSkipTimeoutIfNeeded(for track: Track, generation: Int) {
         skipTimerWorkItem?.cancel()
         skipTimerWorkItem = nil
         guard !isPlayingOffline, !track.isLive else { return }
@@ -2034,19 +2431,19 @@ public final class AudioPlayerManager: ObservableObject {
         guard skipSec > 0 else { return }
 
         let targetId = track.id
-        let work = DispatchWorkItem { [weak self, weak item] in
-            Task { @MainActor [weak self, weak item] in
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
                 guard let self = self,
-                      let item = item,
+                      self.latestEngineGeneration == generation,
                       self.isPlaying,
                       self.currentTrack?.id == targetId else {
                     return
                 }
                 let playedSec = self.currentTime
-                if item.status == .readyToPlay && playedSec > 0.5 && !self.isBuffering {
+                if self.isEngineItemLikelyToKeepUp && playedSec > 0.5 && !self.isBuffering {
                     return
                 }
-                self.handlePlaybackFailure(failedTrack: track, error: item.error)
+                self.handlePlaybackFailure(failedTrack: track, error: self.lastEngineItemError)
             }
         }
         skipTimerWorkItem = work
@@ -2115,59 +2512,23 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func scheduleBufferingIndicatorIfNeeded(for item: AVPlayerItem) {
+    private func scheduleBufferingIndicatorIfNeeded(forGeneration generation: Int) {
         bufferingGraceWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self, weak item] in
-            Task { @MainActor [weak self, weak item] in
-                guard let self, let item, self.avPlayer?.currentItem === item, self.isPlaying else { return }
-                if item.status != .readyToPlay || !item.isPlaybackLikelyToKeepUp {
-                    self.isBuffering = true
-                }
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.latestEngineGeneration == generation,
+                      self.isPlaying,
+                      !self.isEngineItemLikelyToKeepUp else { return }
+                self.isBuffering = true
             }
         }
         bufferingGraceWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
 
-    private func removeTrailingQueueItems(from player: AVQueuePlayer, except keepItem: AVPlayerItem? = nil) {
-        for item in player.items().dropFirst() where item !== keepItem {
-            cancelItemLoading(item)
-            player.remove(item)
-        }
-    }
-
-    private func clearTrailingQueueItems(except keepItem: AVPlayerItem?) {
-        guard let player = avPlayer else { return }
-        for item in player.items() where item !== player.currentItem && item !== keepItem {
-            cancelItemLoading(item)
-            player.remove(item)
-        }
-    }
-
     private func clearPreloadedItems(keepOfflineOnly: Bool) {
-        if keepOfflineOnly {
-            for (key, entry) in preloadedNextItems where !entry.isOffline {
-                cancelItemLoading(entry.item)
-                preloadedNextItems.removeValue(forKey: key)
-            }
-            if let player = avPlayer {
-                for item in player.items().dropFirst() {
-                    let isKept = preloadedNextItems.values.contains { $0.item === item }
-                    if !isKept {
-                        cancelItemLoading(item)
-                        player.remove(item)
-                    }
-                }
-            }
-        } else {
-            for entry in preloadedNextItems.values {
-                cancelItemLoading(entry.item)
-            }
-            preloadedNextItems.removeAll()
-            if let player = avPlayer {
-                removeTrailingQueueItems(from: player)
-            }
-        }
+        engine.clearPreloadedItems(keepOfflineOnly: keepOfflineOnly)
     }
 
     private func scheduleDeferredPrebufferAndPrefetch(serverURL: String, delay: TimeInterval = 0.85) {
@@ -2189,64 +2550,6 @@ public final class AudioPlayerManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func makeOrReusePreloadedItem(
-        for track: Track,
-        serverURL: String,
-        isDataSaver: Bool
-    ) -> PreloadedPlayerItem? {
-        guard !track.isLive, track.id != currentTrack?.id else { return nil }
-        let localURL = localPlaybackFileURL(for: track.id)
-        let isOffline = (localURL != nil)
-        let targetQuality = isDataSaver ? "low" : PortNetworkFirewall.shared.effectiveAudioQuality
-
-        if let existing = preloadedNextItems[track.id],
-           existing.isOffline == isOffline,
-           existing.qualityKey == targetQuality,
-           existing.item.status != .failed,
-           existing.item.error == nil {
-            return existing
-        }
-        if let stale = preloadedNextItems.removeValue(forKey: track.id) {
-            cancelItemLoading(stale.item)
-            if let player = avPlayer, player.items().contains(where: { $0 === stale.item && $0 !== player.currentItem }) {
-                player.remove(stale.item)
-            }
-        }
-
-        let item: AVPlayerItem
-        if let localURL {
-            item = AVPlayerItem(url: localURL)
-            item.preferredForwardBufferDuration = 6.0
-        } else {
-            guard !serverURL.isEmpty,
-                  SessionManager.shared.allowsOnlineRequests,
-                  let streamURL = MusicService.shared.streamURL(for: track, serverURL: serverURL, qualityOverride: isDataSaver ? "low" : nil) else {
-                return nil
-            }
-            let asset = AVURLAsset(
-                url: streamURL,
-                options: [AVURLAssetAllowsCellularAccessKey: PortNetworkFirewall.shared.allowsCellularTraffic]
-            )
-            asset.loadValuesAsynchronously(forKeys: ["playable"], completionHandler: nil)
-            item = AVPlayerItem(asset: asset)
-            if isDataSaver {
-                item.preferredPeakBitRate = 96_000
-                item.preferredForwardBufferDuration = 12.0
-            } else {
-                item.preferredForwardBufferDuration = 6.0
-            }
-        }
-
-        let pre = PreloadedPlayerItem(
-            trackId: track.id,
-            qualityKey: targetQuality,
-            isOffline: isOffline,
-            item: item
-        )
-        preloadedNextItems[track.id] = pre
-        return pre
-    }
-
     private func prepareNextTrackPrebufferIfNeeded(serverURL: String, forceForDataSaverWindow: Bool) {
         guard !JamManager.shared.isInJam, !isShuffle, !queue.isEmpty else { return }
 
@@ -2262,7 +2565,8 @@ public final class AudioPlayerManager: ObservableObject {
         let nextTrack = queue[nextIdx]
         guard !nextTrack.isLive, nextTrack.id != currentTrack?.id else { return }
 
-        let isOffline = (localPlaybackFileURL(for: nextTrack.id) != nil)
+        let localURL = localPlaybackFileURL(for: nextTrack.id)
+        let isOffline = (localURL != nil)
         let isDataSaver = PortNetworkFirewall.shared.isDataSaverActive
 
         // Im Data-Saver-Modus nicht beim Songstart vorladen, sondern erst im späten 12s-/30s-Fenster
@@ -2270,29 +2574,27 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        // Nur den unmittelbaren Folge-Track als AVPlayerItem vorhalten (verhindert parallele AVURLAsset-Staus)
-        for (key, entry) in preloadedNextItems where key != nextTrack.id {
-            cancelItemLoading(entry.item)
-            preloadedNextItems.removeValue(forKey: key)
-        }
-
-        guard let primaryPre = makeOrReusePreloadedItem(for: nextTrack, serverURL: serverURL, isDataSaver: isDataSaver) else {
+        let targetURL: URL
+        if let localURL {
+            targetURL = localURL
+        } else if !serverURL.isEmpty,
+                  SessionManager.shared.allowsOnlineRequests,
+                  let streamURL = MusicService.shared.streamURL(for: nextTrack, serverURL: serverURL, qualityOverride: isDataSaver ? "low" : nil) {
+            targetURL = streamURL
+        } else {
             return
         }
 
-        // Erst in AVQueuePlayer einhaengen, wenn es lokal liegt oder der aktuelle Track bereits spielbereit ist
-        if let player = avPlayer,
-           let currentItem = player.currentItem,
-           primaryPre.item !== currentItem,
-           (isOffline || currentItem.status == .readyToPlay) {
-            if player.items().dropFirst().first !== primaryPre.item {
-                removeTrailingQueueItems(from: player)
-                if !player.items().contains(where: { $0 === primaryPre.item }),
-                   player.canInsert(primaryPre.item, after: currentItem) {
-                    player.insert(primaryPre.item, after: currentItem)
-                }
-            }
-        }
+        let targetQuality = isDataSaver ? "low" : PortNetworkFirewall.shared.effectiveAudioQuality
+        engine.prebufferNextTrack(
+            trackId: nextTrack.id,
+            isOffline: isOffline,
+            targetURL: targetURL,
+            targetQuality: targetQuality,
+            isDataSaver: isDataSaver,
+            allowsCellular: PortNetworkFirewall.shared.allowsCellularTraffic,
+            generation: latestEngineGeneration
+        )
     }
 
     private func prefetchUpcomingQueueTracks(serverURL: String) {
@@ -2349,29 +2651,13 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    @objc private func playerItemDidReachEnd(_ notification: Notification) {
-        let endedItem = notification.object as? AVPlayerItem
-        let rawPos = endedItem?.currentTime().seconds
-        let rawDur = endedItem?.duration.seconds
-        let capturedPos = (rawPos?.isFinite == true) ? rawPos : nil
-        let capturedDur = (rawDur?.isFinite == true) ? rawDur : nil
-        Task { @MainActor in
-            self.handleNaturalTrackEnd(
-                endedItem: endedItem,
-                capturedPosition: capturedPos,
-                capturedItemDuration: capturedDur
-            )
-        }
-    }
-
     private func handleNaturalTrackEnd(
-        endedItem: AVPlayerItem?,
+        generation: Int,
         capturedPosition: Double?,
-        capturedItemDuration: Double?
+        capturedItemDuration: Double?,
+        itemError: Error?
     ) {
-        if let endedItem, let expected = self.activeObservedItem, endedItem !== expected {
-            return
-        }
+        guard generation == self.latestEngineGeneration else { return }
         guard self.isPlaying else {
             print("AudioPlayerManager: Item ended while paused, skipping ignored")
             return
@@ -2407,7 +2693,7 @@ public final class AudioPlayerManager: ObservableObject {
             }
             print("AudioPlayerManager: Premature stream end at \(pos)/\(expectedDur)")
             if let track = self.currentTrack, !track.isLive {
-                self.handlePlaybackFailure(failedTrack: track, error: endedItem?.error)
+                self.handlePlaybackFailure(failedTrack: track, error: itemError)
             } else {
                 self.isPlaying = false
                 self.isBuffering = false
@@ -2429,56 +2715,38 @@ public final class AudioPlayerManager: ObservableObject {
         self.next()
     }
 
-    @objc private func playerItemDidFailToEnd(_ notification: Notification) {
-        let failedItem = notification.object as? AVPlayerItem
-        let failError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-        let rawPos = failedItem?.currentTime().seconds
-        let capturedPos = (rawPos?.isFinite == true) ? rawPos : nil
-        Task { @MainActor in
-            if let failedItem, let expected = self.activeObservedItem, failedItem !== expected {
+    private func handleStreamFailedToEnd(
+        generation: Int,
+        capturedPosition: Double?,
+        error failError: Error?
+    ) {
+        guard generation == self.latestEngineGeneration else { return }
+        if !self.isPlayingOffline && self.isConnectionFailureError(failError) {
+            SessionManager.shared.reportSuspectedConnectionFailure(failError)
+        }
+        guard self.isPlaying else {
+            print("AudioPlayerManager: Stream failed while paused, skipping ignored")
+            return
+        }
+        let pos = max(self.currentTime, capturedPosition ?? 0.0)
+        if self.duration > 5.0 && pos < self.duration - 3.0 {
+            if pos > 30.0 && pos >= (self.duration * 0.42) && pos <= (self.duration * 0.58) {
+                print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei Stream-Ende erkannt (\(pos)/\(self.duration)). Korrigiere und springe weiter.")
+                self.duration = pos
+                if let track = self.currentTrack {
+                    PodcastProgressStore.shared.recordProgress(
+                        track: track,
+                        positionSeconds: self.duration,
+                        durationSeconds: self.duration,
+                        isCompleted: true,
+                        forcePersist: true
+                    )
+                }
+                self.next()
                 return
             }
-            if !self.isPlayingOffline && self.isConnectionFailureError(failError) {
-                SessionManager.shared.reportSuspectedConnectionFailure(failError)
-            }
-            guard self.isPlaying else {
-                print("AudioPlayerManager: Stream failed while paused, skipping ignored")
-                return
-            }
-            let pos = max(self.currentTime, capturedPos ?? 0.0)
-            if self.duration > 5.0 && pos < self.duration - 3.0 {
-                if pos > 30.0 && pos >= (self.duration * 0.42) && pos <= (self.duration * 0.58) {
-                    print("AudioPlayerManager: fMP4-Timescale-Verdopplung bei Stream-Ende erkannt (\(pos)/\(self.duration)). Korrigiere und springe weiter.")
-                    self.duration = pos
-                    if let track = self.currentTrack {
-                        PodcastProgressStore.shared.recordProgress(
-                            track: track,
-                            positionSeconds: self.duration,
-                            durationSeconds: self.duration,
-                            isCompleted: true,
-                            forcePersist: true
-                        )
-                    }
-                    self.next()
-                    return
-                }
-                if SessionManager.shared.isOfflineMode && !self.isPlayingOffline && self.configuredSkipTimeoutSeconds > 0 {
-                    print("AudioPlayerManager: Verbindung während Wiedergabe unterbrochen, wechsle auf nächsten Offline-Song.")
-                    if let track = self.currentTrack {
-                        PodcastProgressStore.shared.recordProgress(
-                            track: track,
-                            positionSeconds: pos,
-                            durationSeconds: self.duration,
-                            isCompleted: false,
-                            forcePersist: true
-                        )
-                    }
-                    self.isAdvancingAfterFailure = true
-                    self.next()
-                    self.isAdvancingAfterFailure = false
-                    return
-                }
-                print("AudioPlayerManager: Premature stream failure at \(pos)/\(self.duration)")
+            if SessionManager.shared.isOfflineMode && !self.isPlayingOffline && self.configuredSkipTimeoutSeconds > 0 {
+                print("AudioPlayerManager: Verbindung während Wiedergabe unterbrochen, wechsle auf nächsten Offline-Song.")
                 if let track = self.currentTrack {
                     PodcastProgressStore.shared.recordProgress(
                         track: track,
@@ -2487,33 +2755,47 @@ public final class AudioPlayerManager: ObservableObject {
                         isCompleted: false,
                         forcePersist: true
                     )
-                    self.handlePlaybackFailure(failedTrack: track, error: failError)
-                } else {
-                    self.isPlaying = false
-                    self.isBuffering = false
-                    self.updateNowPlayingInfo()
                 }
+                self.isAdvancingAfterFailure = true
+                self.next()
+                self.isAdvancingAfterFailure = false
                 return
             }
-            let genuinelyCompleted = (self.duration > 5.0 && pos >= self.duration - 3.0)
+            print("AudioPlayerManager: Premature stream failure at \(pos)/\(self.duration)")
             if let track = self.currentTrack {
                 PodcastProgressStore.shared.recordProgress(
                     track: track,
-                    positionSeconds: genuinelyCompleted ? self.duration : pos,
+                    positionSeconds: pos,
                     durationSeconds: self.duration,
-                    isCompleted: genuinelyCompleted,
+                    isCompleted: false,
                     forcePersist: true
                 )
-            }
-            if genuinelyCompleted {
-                self.next()
-            } else if let track = self.currentTrack {
                 self.handlePlaybackFailure(failedTrack: track, error: failError)
             } else {
                 self.isPlaying = false
                 self.isBuffering = false
                 self.updateNowPlayingInfo()
             }
+            return
+        }
+        let genuinelyCompleted = (self.duration > 5.0 && pos >= self.duration - 3.0)
+        if let track = self.currentTrack {
+            PodcastProgressStore.shared.recordProgress(
+                track: track,
+                positionSeconds: genuinelyCompleted ? self.duration : pos,
+                durationSeconds: self.duration,
+                isCompleted: genuinelyCompleted,
+                forcePersist: true
+            )
+        }
+        if genuinelyCompleted {
+            self.next()
+        } else if let track = self.currentTrack {
+            self.handlePlaybackFailure(failedTrack: track, error: failError)
+        } else {
+            self.isPlaying = false
+            self.isBuffering = false
+            self.updateNowPlayingInfo()
         }
     }
 
@@ -2603,12 +2885,7 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        let liveElapsed: Double = {
-            if let playerSec = avPlayer?.currentTime().seconds, playerSec.isFinite, playerSec >= 0 {
-                return playerSec
-            }
-            return max(0, currentTime)
-        }()
+        let liveElapsed = max(0, currentTime)
         let effectiveDuration = max(duration, liveElapsed)
 
         var info: [String: Any] = [
