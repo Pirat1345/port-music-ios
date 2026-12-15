@@ -24,12 +24,19 @@ public enum PortColors {
 }
 
 extension Font {
-    public static func manosque(size: CGFloat) -> Font {
-        if UIFont(name: "Manosque-Regular", size: size) != nil {
-            return .custom("Manosque-Regular", size: size)
+    private static let resolvedManosqueFontName: String? = {
+        if UIFont(name: "Manosque-Regular", size: 17) != nil {
+            return "Manosque-Regular"
         }
-        if UIFont(name: "Manosque", size: size) != nil {
-            return .custom("Manosque", size: size)
+        if UIFont(name: "Manosque", size: 17) != nil {
+            return "Manosque"
+        }
+        return nil
+    }()
+
+    public static func manosque(size: CGFloat) -> Font {
+        if let name = resolvedManosqueFontName {
+            return .custom(name, size: size)
         }
         return .system(size: size, weight: .regular, design: .serif)
     }

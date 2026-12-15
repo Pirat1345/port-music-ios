@@ -23,8 +23,8 @@ public struct PortArtistSetShelfView: View {
     public init(
         sets: [HomeArtistSet],
         serverURL: String,
-        activeTrackId: String?,
-        isPlaying: Bool,
+        activeTrackId: String? = nil,
+        isPlaying: Bool = false,
         onPlayTrack: @escaping (Track, HomeArtistSet) -> Void
     ) {
         self.sets = sets
@@ -36,13 +36,11 @@ public struct PortArtistSetShelfView: View {
 
     public var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 14) {
+            LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(sets) { artistSet in
                     PortArtistSetCard(
                         artistSet: artistSet,
                         serverURL: serverURL,
-                        activeTrackId: activeTrackId,
-                        isPlaying: isPlaying,
                         onPlayTrack: { track in
                             onPlayTrack(track, artistSet)
                         }
@@ -57,8 +55,6 @@ public struct PortArtistSetShelfView: View {
 private struct PortArtistSetCard: View {
     let artistSet: HomeArtistSet
     let serverURL: String
-    let activeTrackId: String?
-    let isPlaying: Bool
     let onPlayTrack: (Track) -> Void
 
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
@@ -124,64 +120,16 @@ private struct PortArtistSetCard: View {
             VStack(spacing: 2) {
                 let rows = Array(artistSet.tracks.prefix(4))
                 ForEach(Array(rows.enumerated()), id: \.element.id) { idx, track in
-                    let isActive = (activeTrackId == track.id)
-                    let isDownloaded = offlineManager.isDownloaded(trackId: track.id)
-
-                    Button(action: {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onPlayTrack(track)
-                    }) {
-                        HStack(spacing: 10) {
-                            ZStack {
-                                PortCoverImage(
-                                    coverUrl: track.coverUrl ?? artistSet.picture,
-                                    serverURL: serverURL,
-                                    placeholderIcon: "music.note",
-                                    trackId: track.id
-                                )
-                                .frame(width: 42, height: 42)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                                if isActive {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(Color.black.opacity(0.48))
-                                        .frame(width: 42, height: 42)
-                                    Image(systemName: isPlaying ? "waveform" : "pause.fill")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundColor(.white)
-                                }
-                            }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title)
-                                    .font(.system(size: 13.5, weight: isActive ? .bold : .semibold))
-                                    .foregroundColor(isActive ? Color(hex: "#ff3b5c") : .white)
-                                    .lineLimit(1)
-
-                                HStack(spacing: 5) {
-                                    if isDownloaded {
-                                        Image(systemName: "arrow.down.circle.fill")
-                                            .font(.system(size: 10))
-                                            .foregroundColor(Color(hex: "#30d158"))
-                                    }
-                                    Text(track.album?.isEmpty == false ? track.album! : track.artist)
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(Color.white.opacity(0.58))
-                                        .lineLimit(1)
-                                }
-                            }
-
-                            Spacer(minLength: 6)
-
-                            Image(systemName: isActive && isPlaying ? "pause.circle.fill" : "play.circle")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundColor(isActive ? .white : Color.white.opacity(0.55))
+                    PortArtistSetTrackRow(
+                        track: track,
+                        fallbackCover: artistSet.picture,
+                        serverURL: serverURL,
+                        isDownloaded: offlineManager.isDownloaded(trackId: track.id),
+                        onPlayTrack: {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onPlayTrack(track)
                         }
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
+                    )
 
                     if idx < rows.count - 1 {
                         Divider()
@@ -199,5 +147,78 @@ private struct PortArtistSetCard: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.white.opacity(0.10), lineWidth: 1)
         )
+    }
+}
+
+private struct PortArtistSetTrackRow: View {
+    let track: Track
+    let fallbackCover: String?
+    let serverURL: String
+    let isDownloaded: Bool
+    let onPlayTrack: () -> Void
+
+    @ObservedObject private var playerPresence = AudioPlayerPresence.shared
+
+    private var isActive: Bool {
+        playerPresence.activeTrackId == track.id
+    }
+
+    private var isPlaying: Bool {
+        playerPresence.isPlaying
+    }
+
+    var body: some View {
+        Button(action: onPlayTrack) {
+            HStack(spacing: 10) {
+                ZStack {
+                    PortCoverImage(
+                        coverUrl: track.coverUrl ?? fallbackCover,
+                        serverURL: serverURL,
+                        placeholderIcon: "music.note",
+                        trackId: track.id
+                    )
+                    .frame(width: 42, height: 42)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    if isActive {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.black.opacity(0.48))
+                            .frame(width: 42, height: 42)
+                        Image(systemName: isPlaying ? "waveform" : "pause.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.system(size: 13.5, weight: isActive ? .bold : .semibold))
+                        .foregroundColor(isActive ? Color(hex: "#ff3b5c") : .white)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        if isDownloaded {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundColor(Color(hex: "#30d158"))
+                        }
+                        Text(track.album?.isEmpty == false ? track.album! : track.artist)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(Color.white.opacity(0.58))
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                Image(systemName: isActive && isPlaying ? "pause.circle.fill" : "play.circle")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(isActive ? .white : Color.white.opacity(0.55))
+            }
+            .padding(.vertical, 6)
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }

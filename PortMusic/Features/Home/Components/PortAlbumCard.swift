@@ -93,10 +93,20 @@ public struct PortAlbumCard: View {
                                         .frame(width: 38, height: 38)
                                         .shadow(color: PortColors.accentOrange.opacity(0.40), radius: 6, y: 2)
 
-                                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(.black)
-                                        .offset(x: isPlaying ? 0 : 1)
+                                    if let trackId {
+                                        PortCardPlayIcon(
+                                            trackId: trackId,
+                                            fallbackIsPlaying: isPlaying,
+                                            fontSize: 15,
+                                            color: .black,
+                                            offsetPlayX: 1
+                                        )
+                                    } else {
+                                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundColor(.black)
+                                            .offset(x: isPlaying ? 0 : 1)
+                                    }
                                 }
                             }
                             .buttonStyle(PlainButtonStyle())

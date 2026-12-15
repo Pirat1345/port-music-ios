@@ -67,6 +67,47 @@ public enum PortArtistParser {
         "&", "+", ",", ";", "/", "•", "-", "–", "—", "x", "×", "unbekannter interpret"
     ]
 
+    private static let protectedArtistRegexes: [(needle: String, regex: NSRegularExpression)] = {
+        protectedArtistNames.compactMap { band in
+            let escaped = NSRegularExpression.escapedPattern(for: band)
+            guard let regex = try? NSRegularExpression(
+                pattern: "(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])",
+                options: [.caseInsensitive]
+            ) else { return nil }
+            return (band.lowercased(), regex)
+        }
+    }()
+
+    private static let compactDuoRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "\\b[A-Za-z0-9]{1,4}&[A-Za-z0-9]{1,4}\\b",
+        options: []
+    )
+
+    private static let ampTheRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "^([^,&]+)\\s+&\\s+(The\\s+.+)$",
+        options: [.caseInsensitive]
+    )
+
+    private static let splitDelimitersRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\s*(?:\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\band\b|\bund\b|&|,|;|\+|\s\/\s|\sx\s|×|•)\s*"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let delimiterCharacters = CharacterSet(charactersIn: "&,;+/×•")
+
+    private static func mightContainMultiArtistDelimiter(_ text: String) -> Bool {
+        if text.rangeOfCharacter(from: delimiterCharacters) != nil {
+            return true
+        }
+        let lower = text.lowercased()
+        return lower.contains("feat")
+            || lower.contains("ft")
+            || lower.contains("with")
+            || lower.contains("and")
+            || lower.contains("und")
+            || lower.contains(" x ")
+    }
+
     public static func sanitizeList(_ list: [String]) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
@@ -104,27 +145,30 @@ public enum PortArtistParser {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !working.isEmpty else { return [] }
 
-        var protectedMap: [String] = []
+        // Fast path: most tracks have a single artist with no multi-artist delimiter.
+        if !mightContainMultiArtistDelimiter(working) {
+            return sanitizeList([working])
+        }
 
-        // 1. Protect explicit band/duo names
-        for band in protectedArtistNames {
-            let escaped = NSRegularExpression.escapedPattern(for: band)
-            if let regex = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])", options: [.caseInsensitive]) {
-                let ns = working as NSString
-                let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
-                for m in matches.reversed() {
-                    let original = (working as NSString).substring(with: m.range)
-                    let token = "__PMART_\(protectedMap.count)__"
-                    protectedMap.append(original)
-                    working = (working as NSString).replacingCharacters(in: m.range, with: token)
-                }
+        var protectedMap: [String] = []
+        let workingLower = working.lowercased()
+
+        // 1. Protect explicit band/duo names (pre-compiled regexes, filtered by substring)
+        for entry in protectedArtistRegexes where workingLower.contains(entry.needle) {
+            let ns = working as NSString
+            let matches = entry.regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let original = (working as NSString).substring(with: m.range)
+                let token = "__PMART_\(protectedMap.count)__"
+                protectedMap.append(original)
+                working = (working as NSString).replacingCharacters(in: m.range, with: token)
             }
         }
 
         let hadComma = working.contains(",")
 
         // 2. Protect compact "X&Y" duos (e.g. W&W, M&M)
-        if let compactRe = try? NSRegularExpression(pattern: "\\b[A-Za-z0-9]{1,4}&[A-Za-z0-9]{1,4}\\b", options: []) {
+        if working.contains("&"), let compactRe = compactDuoRegex {
             let matches = compactRe.matches(in: working, range: NSRange(location: 0, length: (working as NSString).length))
             for m in matches.reversed() {
                 let original = (working as NSString).substring(with: m.range)
@@ -136,7 +180,8 @@ public enum PortArtistParser {
 
         // 3. Protect standalone "Artist & The Group" only if not a comma list and right side isn't a known solo "The ..." artist
         if !hadComma,
-           let ampTheRe = try? NSRegularExpression(pattern: "^([^,&]+)\\s+&\\s+(The\\s+.+)$", options: [.caseInsensitive]),
+           working.contains("&"),
+           let ampTheRe = ampTheRegex,
            let match = ampTheRe.firstMatch(in: working, range: NSRange(location: 0, length: (working as NSString).length)),
            match.numberOfRanges >= 3 {
             let rightPart = (working as NSString).substring(with: match.range(at: 2))
@@ -149,10 +194,9 @@ public enum PortArtistParser {
             }
         }
 
-        // 4. Split by multi-artist delimiters
-        let splitPattern = #"\s*(?:\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\band\b|\bund\b|&|,|;|\+|\s\/\s|\sx\s|×|•)\s*"#
+        // 4. Split by multi-artist delimiters (pre-compiled regex)
         var pieces: [String]
-        if let splitRe = try? NSRegularExpression(pattern: splitPattern, options: [.caseInsensitive]) {
+        if let splitRe = splitDelimitersRegex {
             let ns = working as NSString
             let range = NSRange(location: 0, length: ns.length)
             let matches = splitRe.matches(in: working, range: range)

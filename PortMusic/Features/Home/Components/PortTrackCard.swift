@@ -1,5 +1,43 @@
 import SwiftUI
 
+public struct PortCardPlayIcon: View {
+    public let trackId: String?
+    public let fallbackIsPlaying: Bool
+    public var fontSize: CGFloat = 15
+    public var color: Color = .black
+    public var offsetPlayX: CGFloat = 1
+
+    @ObservedObject private var playerPresence = AudioPlayerPresence.shared
+
+    public init(
+        trackId: String?,
+        fallbackIsPlaying: Bool = false,
+        fontSize: CGFloat = 15,
+        color: Color = .black,
+        offsetPlayX: CGFloat = 1
+    ) {
+        self.trackId = trackId
+        self.fallbackIsPlaying = fallbackIsPlaying
+        self.fontSize = fontSize
+        self.color = color
+        self.offsetPlayX = offsetPlayX
+    }
+
+    private var activePlaying: Bool {
+        if let trackId {
+            return playerPresence.isPlaying && playerPresence.activeTrackId == trackId
+        }
+        return fallbackIsPlaying
+    }
+
+    public var body: some View {
+        Image(systemName: activePlaying ? "pause.fill" : "play.fill")
+            .font(.system(size: fontSize, weight: .bold))
+            .foregroundColor(color)
+            .offset(x: activePlaying ? 0 : offsetPlayX)
+    }
+}
+
 public struct PortTrackCard: View {
     public let title: String
     public let subtitle: String
@@ -94,10 +132,20 @@ public struct PortTrackCard: View {
                                         .frame(width: 38, height: 38)
                                         .shadow(color: Color.black.opacity(0.40), radius: 6, y: 2)
 
-                                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(.black)
-                                        .offset(x: isPlaying ? 0 : 1)
+                                    if let trackId {
+                                        PortCardPlayIcon(
+                                            trackId: trackId,
+                                            fallbackIsPlaying: isPlaying,
+                                            fontSize: 15,
+                                            color: .black,
+                                            offsetPlayX: 1
+                                        )
+                                    } else {
+                                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundColor(.black)
+                                            .offset(x: isPlaying ? 0 : 1)
+                                    }
                                 }
                             }
                             .buttonStyle(PlainButtonStyle())

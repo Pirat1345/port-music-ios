@@ -264,9 +264,12 @@ public final class OfflineDownloadManager: ObservableObject {
 
     // MARK: - Public Query Methods
 
-    public func isDownloaded(trackId: String) -> Bool {
+    public func isDownloaded(trackId: String, verifyOnDisk: Bool = false) -> Bool {
         guard downloadedTrackIds.contains(trackId), let record = records[trackId] else {
             return false
+        }
+        guard verifyOnDisk else {
+            return true
         }
         let fileURL = tracksDirectoryURL.appendingPathComponent(record.localFileName)
         return FileManager.default.fileExists(atPath: fileURL.path)
@@ -315,10 +318,10 @@ public final class OfflineDownloadManager: ObservableObject {
         return nil
     }
 
-    public func localCoverFileURL(for trackId: String) -> URL? {
+    public func localCoverFileURL(for trackId: String, verifyOnDisk: Bool = false) -> URL? {
         guard let record = records[trackId], let coverName = record.localCoverFileName else { return nil }
         let fileURL = coversDirectoryURL.appendingPathComponent(coverName)
-        if FileManager.default.fileExists(atPath: fileURL.path) {
+        if !verifyOnDisk || FileManager.default.fileExists(atPath: fileURL.path) {
             return fileURL
         }
         return nil
@@ -327,6 +330,18 @@ public final class OfflineDownloadManager: ObservableObject {
     public func localCoverImage(for trackId: String) -> UIImage? {
         guard let url = localCoverFileURL(for: trackId) else { return nil }
         return UIImage(contentsOfFile: url.path)
+    }
+
+    public func localLyricsCandidateURLs(for trackId: String) -> [URL] {
+        var urls: [URL] = []
+        if let record = records[trackId], let lrcName = record.localLyricsFileName {
+            urls.append(lyricsDirectoryURL.appendingPathComponent(lrcName))
+        }
+        let fallbackURL = lyricsDirectoryURL.appendingPathComponent("\(safeTrackId(for: trackId)).lrc")
+        if !urls.contains(fallbackURL) {
+            urls.append(fallbackURL)
+        }
+        return urls
     }
 
     public func localLyricsFileURL(for trackId: String) -> URL? {

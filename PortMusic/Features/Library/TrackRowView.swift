@@ -54,8 +54,9 @@ public struct TrackRowView: View {
     public var onDeleteLocalTrack: ((Track) -> Void)? = nil
     public var useFlatListRowStyle: Bool = false
 
-    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var playerPresence = AudioPlayerPresence.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
+    private var player: AudioPlayerManager { AudioPlayerManager.shared }
     @ObservedObject private var sessionManager = SessionManager.shared
     @State private var localLiked: Bool = false
     @State private var showShareSheet: Bool = false
@@ -107,7 +108,7 @@ public struct TrackRowView: View {
     }
 
     private var isPlayingThis: Bool {
-        player.currentTrack?.id == track.id
+        playerPresence.activeTrackId == track.id
     }
 
     private var isActuallyDownloaded: Bool {
@@ -267,7 +268,7 @@ public struct TrackRowView: View {
                         .fill(Color.black.opacity(0.60))
                         .frame(width: 44, height: 44)
 
-                    if player.isPlaying {
+                    if playerPresence.isPlaying {
                         EqualizerBarsView(color: .white)
                     } else {
                         Image(systemName: "pause.fill")

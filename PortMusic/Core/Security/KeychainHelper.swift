@@ -4,9 +4,15 @@ import Security
 public final class KeychainHelper {
     public static let shared = KeychainHelper()
 
+    private enum CachedEntry {
+        case value(Data)
+        case absent
+    }
+
     private let service: String
     private let defaultTokenKey = "portmusic_auth_token"
     private let lock = NSLock()
+    private var dataCache: [String: CachedEntry] = [:]
 
     public init(service: String = "com.portmusic.ios.auth") {
         self.service = service
@@ -57,7 +63,13 @@ public final class KeychainHelper {
         ]
 
         let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        let ok = status == errSecSuccess || status == errSecItemNotFound
+        if ok {
+            dataCache[key] = .absent
+        } else {
+            dataCache.removeValue(forKey: key)
+        }
+        return ok
     }
 
     @discardableResult
@@ -81,12 +93,26 @@ public final class KeychainHelper {
         ]
 
         let status = SecItemAdd(addQuery as CFDictionary, nil)
-        return status == errSecSuccess
+        if status == errSecSuccess {
+            dataCache[key] = .value(data)
+            return true
+        }
+        dataCache.removeValue(forKey: key)
+        return false
     }
 
     public func getData(forKey key: String) -> Data? {
         lock.lock()
         defer { lock.unlock() }
+
+        if let cached = dataCache[key] {
+            switch cached {
+            case .value(let data):
+                return data
+            case .absent:
+                return nil
+            }
+        }
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -99,10 +125,13 @@ public final class KeychainHelper {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
 
-        guard status == errSecSuccess, let data = item as? Data else {
-            return nil
+        if status == errSecSuccess, let data = item as? Data {
+            dataCache[key] = .value(data)
+            return data
         }
-
-        return data
+        if status == errSecItemNotFound {
+            dataCache[key] = .absent
+        }
+        return nil
     }
 }

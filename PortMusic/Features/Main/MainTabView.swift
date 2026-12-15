@@ -133,7 +133,7 @@ public struct MainTabView: View {
     @State private var radioPath: [AppRoute] = []
     @State private var podcastsPath: [AppRoute] = []
     @State private var searchPath: [AppRoute] = []
-    @ObservedObject private var playerPresence = AudioPlayerPresence.shared
+    @ObservedObject private var playerPresence = AudioPlayerVisibility.shared
     @ObservedObject private var session = SessionManager.shared
 
     public init(user: UserProfile, serverURL: String, onLogout: @escaping () -> Void) {

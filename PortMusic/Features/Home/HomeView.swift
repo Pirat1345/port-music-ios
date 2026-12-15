@@ -9,7 +9,6 @@ public struct HomeView: View {
     @Environment(\.portExtraTopInset) private var extraTopInset
     @Environment(\.portBottomBarReserveHeight) private var bottomReserveHeight
 
-    @ObservedObject private var playerPresence = AudioPlayerPresence.shared
     @ObservedObject private var offlineManager = OfflineDownloadManager.shared
     @ObservedObject private var sessionManager = SessionManager.shared
 
@@ -86,7 +85,7 @@ public struct HomeView: View {
                 .ignoresSafeArea()
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: isPhoneLandscape ? 20 : 32) {
+                LazyVStack(alignment: .leading, spacing: isPhoneLandscape ? 20 : 32) {
                     if scrollHeaderWithContent {
                         topGreetingHeader(scrolling: true)
                     }
@@ -597,13 +596,12 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(picks) { pick in
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == pick.id
                     PortPosterCard(
                         title: pick.title,
                         subtitle: pick.subtitle,
                         coverUrl: pick.cover,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying,
+                        isPlaying: false,
                         trackId: pick.id
                     ) {
                         playTrackWithFullQueue(
@@ -631,13 +629,12 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying,
+                        isPlaying: false,
                         trackId: track.id
                     ) {
                         playTrackWithFullQueue(
@@ -852,13 +849,12 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(shelf.tracks.prefix(16)) { track in
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying,
+                        isPlaying: false,
                         trackId: track.id
                     ) {
                         playTrackWithFullQueue(
@@ -889,13 +885,12 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(14)) { track in
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying,
+                        isPlaying: false,
                         trackId: track.id
                     ) {
                         playTrackWithFullQueue(
@@ -922,9 +917,7 @@ public struct HomeView: View {
 
             PortArtistSetShelfView(
                 sets: sets,
-                serverURL: serverURL,
-                activeTrackId: playerPresence.activeTrackId,
-                isPlaying: playerPresence.isPlaying
+                serverURL: serverURL
             ) { selectedTrack, artistSet in
                 var queueTracks = [selectedTrack] + artistSet.tracks.filter { $0.id != selectedTrack.id }
                 let discoveryMix = makeDiscoveryQueue(targetTrack: selectedTrack, discovery: allDiscovery)
@@ -1004,13 +997,12 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying,
+                        isPlaying: false,
                         trackId: track.id
                     ) {
                         playTrackWithFullQueue(
@@ -1038,8 +1030,6 @@ public struct HomeView: View {
             PortCompactTrackColumnsView(
                 tracks: Array(tracks.prefix(16)),
                 serverURL: serverURL,
-                activeTrackId: playerPresence.activeTrackId,
-                isPlaying: playerPresence.isPlaying,
                 rowsPerColumn: 4,
                 showRankNumbers: false
             ) { track in
@@ -1065,13 +1055,12 @@ public struct HomeView: View {
 
             PortShelfContainer {
                 ForEach(tracks.prefix(16)) { track in
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     PortTrackCard(
                         title: track.title,
                         subtitle: track.artist,
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
-                        isPlaying: isCurrentPlaying,
+                        isPlaying: false,
                         trackId: track.id
                     ) {
                         playTrackWithFullQueue(
@@ -1223,8 +1212,6 @@ public struct HomeView: View {
             PortCompactTrackColumnsView(
                 tracks: Array(tracks.prefix(16).map { $0.toTrack() }),
                 serverURL: serverURL,
-                activeTrackId: playerPresence.activeTrackId,
-                isPlaying: playerPresence.isPlaying,
                 rowsPerColumn: 4,
                 showRankNumbers: true
             ) { track in
@@ -1251,7 +1238,6 @@ public struct HomeView: View {
             PortShelfContainer {
                 ForEach(Array(tracks.prefix(25).enumerated()), id: \.element.id) { index, item in
                     let track = item.toTrack()
-                    let isCurrentPlaying = playerPresence.isPlaying && playerPresence.activeTrackId == track.id
                     let rankNum = item.rank ?? (index + 1)
                     PortAlbumCard(
                         title: track.title,
@@ -1259,7 +1245,7 @@ public struct HomeView: View {
                         coverUrl: track.coverUrl,
                         serverURL: serverURL,
                         rank: rankNum,
-                        isPlaying: isCurrentPlaying,
+                        isPlaying: false,
                         trackId: track.id
                     ) {
                         playTrackWithFullQueue(

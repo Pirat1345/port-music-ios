@@ -9,7 +9,7 @@ public struct PortShelfContainer<Content: View>: View {
 
     public var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 16) {
+            LazyHStack(spacing: 16) {
                 content
             }
             .padding(.horizontal, 20)

@@ -668,8 +668,8 @@ async function runTier1Tests() {
     const homeFile = path.join(PORT_MUSIC_DIR, 'Features', 'Home', 'HomeView.swift');
     const cardParsed = parseFile(cardFile);
     const homeParsed = parseFile(homeFile);
-    assert(cardParsed.contains('isPlaying') && cardParsed.contains('pause.fill'), 'Card must toggle pause/play based on isPlaying');
-    assert(homeParsed.contains('isCurrentPlaying'), 'HomeView must compute isCurrentPlaying status');
+    assert(cardParsed.contains('PortCardPlayIcon') && cardParsed.contains('pause.fill'), 'Card must toggle pause/play via PortCardPlayIcon');
+    assert(homeParsed.contains('PortTrackCard') && homeParsed.contains('PortPosterCard'), 'HomeView must render PortTrackCard and PortPosterCard with trackId');
   }));
 
   // ─────────────────────────────────────────────────────────────────────────────

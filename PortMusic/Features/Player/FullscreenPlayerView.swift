@@ -114,6 +114,8 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         var currentCoverURL: URL? = nil
         var loadTask: Task<Void, Never>? = nil
         private var lastBounds: CGRect = .zero
+        private weak var activeTransitionSnapshot: UIView? = nil
+        private var lastTransitionAt: Double = 0
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -188,17 +190,31 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         }
 
         func animateTrackTransitionIfNeeded(direction: Int) {
+            activeTransitionSnapshot?.layer.removeAllAnimations()
+            activeTransitionSnapshot?.removeFromSuperview()
+            activeTransitionSnapshot = nil
+
+            let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000.0
+            let isBurst = (lastTransitionAt > 0 && (now - lastTransitionAt) < 0.14)
+            lastTransitionAt = now
+
             guard !UIAccessibility.isReduceMotionEnabled,
                   direction != 0,
+                  !isBurst,
                   clipContainer.bounds.width > 0,
                   let snap = clipContainer.snapshotView(afterScreenUpdates: false) else {
+                clipContainer.layer.removeAllAnimations()
+                clipContainer.transform = .identity
+                clipContainer.alpha = 1.0
                 return
             }
             snap.frame = clipContainer.frame
             shadowContainer.addSubview(snap)
+            activeTransitionSnapshot = snap
 
             let sign: CGFloat = direction >= 0 ? 1.0 : -1.0
             let dist: CGFloat = 30.0
+            clipContainer.layer.removeAllAnimations()
             clipContainer.transform = CGAffineTransform(translationX: sign * dist, y: 0).scaledBy(x: 0.94, y: 0.94)
             clipContainer.alpha = 0.0
 
@@ -214,8 +230,13 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
                     snap.transform = CGAffineTransform(translationX: -sign * dist, y: 0).scaledBy(x: 0.94, y: 0.94)
                     snap.alpha = 0.0
                 },
-                completion: { _ in
-                    snap.removeFromSuperview()
+                completion: { [weak self, weak snap] _ in
+                    if let snap {
+                        if self?.activeTransitionSnapshot === snap {
+                            self?.activeTransitionSnapshot = nil
+                        }
+                        snap.removeFromSuperview()
+                    }
                 }
             )
         }
@@ -1800,11 +1821,25 @@ public struct FullscreenPlayerView: View {
             self.isFavorite = localFav
         }
 
-        // Lokal gespeicherte Offline-Lyrics sofort ohne Netzwerk laden
-        let cachedLocalLrc = OfflineDownloadManager.shared.localLyrics(for: track.id)
+        // Lokal gespeicherte Offline-Lyrics off-MainActor ohne Main-Thread-I/O laden
+        let lyricsCandidateURLs = OfflineDownloadManager.shared.localLyricsCandidateURLs(for: track.id)
+        let cachedLocalLrc: String? = await Task.detached(priority: .utility) {
+            for url in lyricsCandidateURLs {
+                if let content = try? String(contentsOf: url, encoding: .utf8),
+                   !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return content
+                }
+            }
+            return nil
+        }.value
+        guard !Task.isCancelled, self.player.currentTrack?.id == track.id else { return }
         if let localRaw = cachedLocalLrc {
+            let parsedLocal = await Task.detached(priority: .utility) {
+                parseLRC(localRaw)
+            }.value
+            guard !Task.isCancelled, self.player.currentTrack?.id == track.id else { return }
             await MainActor.run {
-                self.lyricsLines = parseLRC(localRaw)
+                self.lyricsLines = parsedLocal
                 self.isLoadingLyrics = false
             }
         }
@@ -1867,12 +1902,17 @@ public struct FullscreenPlayerView: View {
 
     @ViewBuilder
     private func artistSubtitleButton(fontSize: CGFloat, chevronSize: CGFloat) -> some View {
+        let artists: [String] = {
+            guard let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal else { return [] }
+            return cur.resolvedArtists
+        }()
+
         let labelContent = HStack(spacing: 4) {
             Text(player.currentTrack?.artist ?? "Unbekannter Interpret")
                 .font(.system(size: fontSize, weight: .regular))
                 .foregroundColor(Color.white.opacity(0.75))
                 .lineLimit(1)
-            if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal, !cur.resolvedArtists.isEmpty {
+            if !artists.isEmpty {
                 Image(systemName: "chevron.right")
                     .font(.system(size: chevronSize, weight: .semibold))
                     .foregroundColor(Color.white.opacity(0.45))
@@ -1880,7 +1920,6 @@ public struct FullscreenPlayerView: View {
         }
 
         if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal {
-            let artists = cur.resolvedArtists
             if artists.count > 1 {
                 Menu {
                     ForEach(artists, id: \.self) { artistName in
