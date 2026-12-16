@@ -512,7 +512,7 @@ public final class SessionManager: ObservableObject {
             _ = await (statsUpload, favUpload)
 
             async let historyTask = MusicService.shared.fetchStatsAndHistory(serverURL: serverURL, token: token)
-            async let favsTask = MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
+            async let favsTask = MusicService.shared.fetchFavorites(serverURL: serverURL, token: token, forceRefresh: true)
             let (syncedHistory, syncedFavorites) = await (historyTask, favsTask)
             AudioPlayerManager.shared.mergeServerHistory(syncedHistory)
 

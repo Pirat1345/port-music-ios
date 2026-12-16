@@ -3897,6 +3897,10 @@ public final class MusicService {
             let (data, response) = try await discoverySession.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                Task { @MainActor in
+                    DebugLogStore.shared.log(tag: "motion", category: .stream, message: "motion-cover HTTP \(status) fuer \(track.title)")
+                }
                 return nil
             }
             let found = (json["found"] as? Bool) == true
@@ -3905,6 +3909,14 @@ public final class MusicService {
             let result: AppleMotionCoverInfo? = (found && rawURL != nil)
                 ? URL(string: rawURL!).map { AppleMotionCoverInfo(url: $0, fallbackURL: rawFallback.flatMap(URL.init(string:))) }
                 : nil
+
+            Task { @MainActor in
+                DebugLogStore.shared.log(
+                    tag: "motion",
+                    category: .stream,
+                    message: "motion-cover '\(track.title)': found=\(found) url=\(result?.url.lastPathComponent ?? "nil")"
+                )
+            }
 
             if let result {
                 Self.motionCoverLock.lock()
@@ -3916,6 +3928,10 @@ public final class MusicService {
             }
             return result
         } catch {
+            let errText = error.localizedDescription
+            Task { @MainActor in
+                DebugLogStore.shared.log(tag: "motion", category: .stream, message: "motion-cover Fehler fuer '\(track.title)': \(errText)")
+            }
             return nil
         }
     }
