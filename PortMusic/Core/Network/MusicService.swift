@@ -3835,7 +3835,11 @@ public final class MusicService {
     private static var motionCoverCache: [String: AppleMotionCoverInfo?] = [:]
 
     public func fetchMotionCover(for track: Track, serverURL: String, token: String?) async -> AppleMotionCoverInfo? {
-        guard !track.isLive, !track.isDeviceLocal, SessionManager.shared.allowsOnlineRequests else {
+        guard !track.isLive, !track.isDeviceLocal else {
+            return nil
+        }
+        let onlineAllowed = await SessionManager.shared.allowsOnlineRequests
+        guard onlineAllowed else {
             return nil
         }
         let base = cleanURL(serverURL)

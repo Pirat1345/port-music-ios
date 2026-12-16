@@ -531,7 +531,6 @@ public struct SettingsPlayerLayoutView: View {
 public struct SettingsAnimationsView: View {
     @AppStorage("player_digit_roll_enabled") private var digitRollEnabled: Bool = true
     @AppStorage("player_animated_covers_enabled") private var animatedCoversEnabled: Bool = true
-    @AppStorage("player_living_art_fallback_enabled") private var livingArtFallbackEnabled: Bool = true
 
     public init() {}
 
@@ -548,14 +547,10 @@ public struct SettingsAnimationsView: View {
 
             Section(
                 header: Text("Cover & Artwork"),
-                footer: Text("Zeigt im Vollbild-Player offizielle Apple-Music-Motion-Cover im Endlos-Loop und optional ein sanftes Atmen als Fallback.")
+                footer: Text("Spielt im Vollbild-Player offizielle Apple-Music-Motion-Cover lautlos im Endlos-Loop ab.")
             ) {
                 Toggle("Animierte Cover (Cover-Fokus)", isOn: $animatedCoversEnabled)
                     .tint(Color(hex: "#30d158"))
-
-                Toggle("Sanfte Cover-Bewegung (Fallback)", isOn: $livingArtFallbackEnabled)
-                    .tint(Color(hex: "#30d158"))
-                    .disabled(!animatedCoversEnabled)
             }
             .listRowBackground(Color(white: 0.11))
         }
