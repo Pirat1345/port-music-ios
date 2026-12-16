@@ -587,9 +587,9 @@ public struct MainTabView: View {
             session.setAppSceneActive(newPhase == .active)
             if newPhase == .active,
                session.allowsOnlineRequests,
-               !session.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let serverURL = session.serverURL,
+               !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let tok = session.currentToken, !tok.isEmpty {
-                let serverURL = session.serverURL
                 Task {
                     _ = await MusicService.shared.fetchFavorites(
                         serverURL: serverURL,
