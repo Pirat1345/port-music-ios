@@ -1,5 +1,6 @@
 import SwiftUI
 import MediaPlayer
+import AVFoundation
 import AVKit
 import QuartzCore
 
@@ -88,6 +89,10 @@ private extension AnyTransition {
 private struct PortAppleMusicArtworkView: UIViewRepresentable {
     let image: UIImage?
     let coverURL: URL?
+    let motionCoverURL: URL?
+    let motionFallbackURL: URL?
+    let animatedCoversEnabled: Bool
+    let livingArtFallbackEnabled: Bool
     let trackKey: String
     let transitionDirection: Int
     let isPlaying: Bool
@@ -97,6 +102,7 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         let shadowContainer = UIView()
         let clipContainer = UIView()
         let imageView = UIImageView()
+        let videoLayer = AVPlayerLayer()
         let dimOverlay = UIView()
         let placeholderView = UIImageView()
 
@@ -112,10 +118,19 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         var currentTrackKey: String = ""
         var currentIsPlaying: Bool? = nil
         var currentCoverURL: URL? = nil
+        var currentMotionURL: URL? = nil
+        var currentMotionFallbackURL: URL? = nil
+        var animatedCoversEnabled: Bool = true
+        var livingArtFallbackEnabled: Bool = true
         var loadTask: Task<Void, Never>? = nil
         private var lastBounds: CGRect = .zero
         private weak var activeTransitionSnapshot: UIView? = nil
         private var lastTransitionAt: Double = 0
+        private var motionPlayer: AVQueuePlayer? = nil
+        private var motionLooper: AVPlayerLooper? = nil
+        private var motionStatusObserver: NSKeyValueObservation? = nil
+        private var usingFallbackMotionURL: Bool = false
+        private var isVideoVisible: Bool = false
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -144,6 +159,11 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
             imageView.clipsToBounds = true
             clipContainer.addSubview(imageView)
 
+            videoLayer.videoGravity = .resizeAspectFill
+            videoLayer.opacity = 0.0
+            videoLayer.isHidden = true
+            clipContainer.layer.addSublayer(videoLayer)
+
             let cfg = UIImage.SymbolConfiguration(pointSize: 48, weight: .regular)
             placeholderView.image = UIImage(systemName: "music.note", withConfiguration: cfg)
             placeholderView.tintColor = UIColor.white.withAlphaComponent(0.35)
@@ -162,6 +182,7 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
 
         deinit {
             loadTask?.cancel()
+            clearMotionVideo()
         }
 
         override func layoutSubviews() {
@@ -178,10 +199,145 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
             shadowContainer.layer.shadowPath = UIBezierPath(roundedRect: targetBounds, cornerRadius: cornerRadius).cgPath
             clipContainer.frame = targetBounds
             imageView.frame = targetBounds
+            videoLayer.frame = targetBounds
             dimOverlay.frame = targetBounds
             placeholderView.bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
             placeholderView.center = CGPoint(x: targetBounds.midX, y: targetBounds.midY)
             CATransaction.commit()
+        }
+
+        func clearMotionVideo() {
+            motionStatusObserver?.invalidate()
+            motionStatusObserver = nil
+            motionLooper?.disableLooping()
+            motionLooper = nil
+            motionPlayer?.pause()
+            motionPlayer = nil
+            videoLayer.player = nil
+            isVideoVisible = false
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            videoLayer.opacity = 0.0
+            videoLayer.isHidden = true
+            CATransaction.commit()
+        }
+
+        func configureMotionVideo(url: URL?, fallbackURL: URL?, enabled: Bool, isPlaying: Bool) {
+            animatedCoversEnabled = enabled
+            let targetURL = url
+            if !enabled || targetURL == nil {
+                currentMotionURL = nil
+                currentMotionFallbackURL = nil
+                usingFallbackMotionURL = false
+                clearMotionVideo()
+                updateLivingArtAnimation(isPlaying: isPlaying)
+                return
+            }
+            if currentMotionURL == targetURL && currentMotionFallbackURL == fallbackURL && motionPlayer != nil {
+                if isPlaying {
+                    motionPlayer?.play()
+                } else {
+                    motionPlayer?.pause()
+                }
+                updateLivingArtAnimation(isPlaying: isPlaying)
+                return
+            }
+
+            currentMotionURL = targetURL
+            currentMotionFallbackURL = fallbackURL
+            usingFallbackMotionURL = false
+            if let targetURL {
+                startMotionPlayer(with: targetURL, isPlaying: isPlaying)
+            }
+            updateLivingArtAnimation(isPlaying: isPlaying)
+        }
+
+        private func startMotionPlayer(with url: URL, isPlaying: Bool) {
+            clearMotionVideo()
+            let asset = AVURLAsset(url: url)
+            let item = AVPlayerItem(asset: asset)
+            let queuePlayer = AVQueuePlayer()
+            queuePlayer.isMuted = true
+            queuePlayer.volume = 0.0
+            queuePlayer.allowsExternalPlayback = false
+            queuePlayer.preventsDisplaySleepDuringVideoPlayback = false
+            queuePlayer.automaticallyWaitsToMinimizeStalling = false
+
+            let looper = AVPlayerLooper(player: queuePlayer, templateItem: item)
+            self.motionPlayer = queuePlayer
+            self.motionLooper = looper
+            self.videoLayer.player = queuePlayer
+            self.videoLayer.isHidden = false
+
+            self.motionStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.motionPlayer === queuePlayer else { return }
+                    switch observedItem.status {
+                    case .readyToPlay:
+                        self.isVideoVisible = true
+                        self.updateLivingArtAnimation(isPlaying: self.currentIsPlaying ?? isPlaying)
+                        CATransaction.begin()
+                        CATransaction.setAnimationDuration(0.45)
+                        self.videoLayer.opacity = 1.0
+                        CATransaction.commit()
+                        if self.currentIsPlaying == true {
+                            queuePlayer.play()
+                        }
+                    case .failed:
+                        if !self.usingFallbackMotionURL, let fallback = self.currentMotionFallbackURL {
+                            self.usingFallbackMotionURL = true
+                            self.startMotionPlayer(with: fallback, isPlaying: self.currentIsPlaying ?? isPlaying)
+                        } else {
+                            self.clearMotionVideo()
+                            self.updateLivingArtAnimation(isPlaying: self.currentIsPlaying ?? isPlaying)
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+
+            if isPlaying {
+                queuePlayer.play()
+            }
+        }
+
+        func updateLivingArtAnimation(isPlaying: Bool) {
+            let shouldAnimate = animatedCoversEnabled
+                && livingArtFallbackEnabled
+                && !isVideoVisible
+                && isPlaying
+                && !UIAccessibility.isReduceMotionEnabled
+                && imageView.image != nil
+
+            let animKey = "portLivingArtMotion"
+            if !shouldAnimate {
+                if imageView.layer.animation(forKey: animKey) != nil {
+                    imageView.layer.removeAnimation(forKey: animKey)
+                }
+                return
+            }
+            if imageView.layer.animation(forKey: animKey) != nil {
+                return
+            }
+
+            let anim = CAKeyframeAnimation(keyPath: "transform")
+            let t0 = CATransform3DMakeScale(1.06, 1.06, 1.0)
+            let t1 = CATransform3DTranslate(CATransform3DMakeScale(1.095, 1.095, 1.0), 5, -4, 0)
+            let t2 = CATransform3DTranslate(CATransform3DMakeScale(1.075, 1.075, 1.0), -4, 5, 0)
+            let t3 = CATransform3DTranslate(CATransform3DMakeScale(1.10, 1.10, 1.0), -5, -3, 0)
+            anim.values = [
+                NSValue(caTransform3D: t0),
+                NSValue(caTransform3D: t1),
+                NSValue(caTransform3D: t2),
+                NSValue(caTransform3D: t3),
+                NSValue(caTransform3D: t0)
+            ]
+            anim.keyTimes = [0.0, 0.25, 0.5, 0.75, 1.0]
+            anim.duration = 20.0
+            anim.repeatCount = .infinity
+            anim.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 4)
+            imageView.layer.add(anim, forKey: animKey)
         }
 
         func setImage(_ img: UIImage?) {
@@ -330,17 +486,22 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         view.cornerRadius = cornerRadius
         view.currentTrackKey = trackKey
         view.currentIsPlaying = isPlaying
+        view.animatedCoversEnabled = animatedCoversEnabled
+        view.livingArtFallbackEnabled = livingArtFallbackEnabled
         applyImage(to: view)
         view.applyPlayState(isPlaying, animated: false)
+        view.configureMotionVideo(url: motionCoverURL, fallbackURL: motionFallbackURL, enabled: animatedCoversEnabled, isPlaying: isPlaying)
         return view
     }
 
     func updateUIView(_ uiView: ArtworkHostView, context: Context) {
         uiView.cornerRadius = cornerRadius
+        uiView.livingArtFallbackEnabled = livingArtFallbackEnabled
 
         if uiView.currentTrackKey != trackKey {
             let oldKey = uiView.currentTrackKey
             uiView.currentTrackKey = trackKey
+            uiView.clearMotionVideo()
             if !oldKey.isEmpty {
                 uiView.animateTrackTransitionIfNeeded(direction: transitionDirection)
             }
@@ -361,6 +522,13 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
             uiView.currentIsPlaying = isPlaying
             uiView.applyPlayState(isPlaying, animated: false)
         }
+
+        uiView.configureMotionVideo(
+            url: motionCoverURL,
+            fallbackURL: motionFallbackURL,
+            enabled: animatedCoversEnabled,
+            isPlaying: isPlaying
+        )
     }
 
     private func applyImage(to view: ArtworkHostView) {
@@ -458,6 +626,10 @@ public struct FullscreenPlayerView: View {
     @State private var lyricsLines: [LyricLine] = []
     @State private var isLoadingLyrics: Bool = false
     @State private var lyricsSizeScale: CGFloat = 1.0
+    @AppStorage("player_animated_covers_enabled") private var animatedCoversEnabled: Bool = true
+    @AppStorage("player_living_art_fallback_enabled") private var livingArtFallbackEnabled: Bool = true
+    @State private var motionCoverInfo: MusicService.AppleMotionCoverInfo? = nil
+    @State private var motionCoverTrackId: String? = nil
 
     public enum SidePanelMode: Equatable {
         case none
@@ -644,6 +816,10 @@ public struct FullscreenPlayerView: View {
                 content: playerContent
             )
             .task(id: player.currentTrack?.id) {
+                if motionCoverTrackId != player.currentTrack?.id {
+                    motionCoverInfo = nil
+                    motionCoverTrackId = player.currentTrack?.id
+                }
                 try? await Task.sleep(nanoseconds: 160_000_000)
                 if !Task.isCancelled {
                     await loadTrackExtras()
@@ -1201,11 +1377,16 @@ public struct FullscreenPlayerView: View {
             let fallbackURL = player.nowPlayingArtwork == nil
                 ? player.currentTrack.flatMap { resolveTrackCoverURL($0, serverURL: serverURL) }
                 : nil
+            let activeMotion = (motionCoverTrackId == trackKey) ? motionCoverInfo : nil
 
             return AnyView(
                 PortAppleMusicArtworkView(
                     image: player.nowPlayingArtwork,
                     coverURL: fallbackURL,
+                    motionCoverURL: activeMotion?.url,
+                    motionFallbackURL: activeMotion?.fallbackURL,
+                    animatedCoversEnabled: animatedCoversEnabled && player.currentTrack?.isLive != true,
+                    livingArtFallbackEnabled: livingArtFallbackEnabled,
                     trackKey: trackKey,
                     transitionDirection: player.lastTransitionDirection,
                     isPlaying: player.isPlaying,
@@ -1856,11 +2037,18 @@ public struct FullscreenPlayerView: View {
         }
 
         async let serverFavTask = MusicService.shared.checkIsFavorite(trackId: track.id, serverURL: serverURL, token: token)
+        let shouldLoadMotion = animatedCoversEnabled && !track.isLive && !track.isDeviceLocal
+        async let motionCoverTask: MusicService.AppleMotionCoverInfo? = shouldLoadMotion
+            ? MusicService.shared.fetchMotionCover(for: track, serverURL: serverURL, token: token)
+            : nil
 
         if cachedLocalLrc != nil {
-            let serverFav = await serverFavTask
+            let (serverFav, resolvedMotion) = await (serverFavTask, motionCoverTask)
+            guard !Task.isCancelled, self.player.currentTrack?.id == track.id else { return }
             await MainActor.run {
                 self.isFavorite = serverFav
+                self.motionCoverTrackId = track.id
+                self.motionCoverInfo = resolvedMotion
             }
             return
         }
@@ -1877,9 +2065,12 @@ public struct FullscreenPlayerView: View {
             serverURL: serverURL,
             token: token
         )
-        let (serverFav, rawLrc) = await (serverFavTask, lyricsTask)
+        let (serverFav, rawLrc, resolvedMotion) = await (serverFavTask, lyricsTask, motionCoverTask)
+        guard !Task.isCancelled, self.player.currentTrack?.id == track.id else { return }
         await MainActor.run {
             self.isFavorite = serverFav
+            self.motionCoverTrackId = track.id
+            self.motionCoverInfo = resolvedMotion
         }
 
         if let rawLrc {

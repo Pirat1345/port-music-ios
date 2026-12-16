@@ -423,11 +423,31 @@ public struct SettingsEqualizerView: View {
 public struct SettingsPlayerLayoutView: View {
     @AppStorage("port_music_player_design") private var playerDesign: String = "standard"
     @AppStorage("now_playing_bar_show_artist") private var showArtistInNowPlayingBar: Bool = true
+    @AppStorage("ipad_app_layout_mode") private var ipadAppLayoutMode: String = "liquid_stage"
 
     public init() {}
 
     public var body: some View {
         List {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Section(
+                    header: Text("App-Layout (iPad)"),
+                    footer: Text("Wähle zwischen der schwebenden Liquid-Stage-Oberfläche mit linker Seitenleiste und dem kompakten Standard-Tab-Layout.")
+                ) {
+                    ipadLayoutRow(
+                        id: "liquid_stage",
+                        title: "Liquid Stage",
+                        subtitle: "Durchscheinende Seitenleiste links & schwebende Glas-Player-Pill"
+                    )
+                    ipadLayoutRow(
+                        id: "standard",
+                        title: "Standard (Tab-Leiste)",
+                        subtitle: "Klassische untere Navigationsleiste mit schwebendem Miniplayer"
+                    )
+                }
+                .listRowBackground(Color(white: 0.11))
+            }
+
             Section(header: Text("Vollbild-Player")) {
                 layoutRow(
                     id: "standard",
@@ -481,11 +501,37 @@ public struct SettingsPlayerLayoutView: View {
             }
         }
     }
+
+    private func ipadLayoutRow(id: String, title: String, subtitle: String) -> some View {
+        Button {
+            ipadAppLayoutMode = id
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(.white)
+                    Text(subtitle)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                if ipadAppLayoutMode == id {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(Color(hex: "#0a84ff"))
+                }
+            }
+        }
+    }
 }
 
 // MARK: - 4b. Animationen
 public struct SettingsAnimationsView: View {
     @AppStorage("player_digit_roll_enabled") private var digitRollEnabled: Bool = true
+    @AppStorage("player_animated_covers_enabled") private var animatedCoversEnabled: Bool = true
+    @AppStorage("player_living_art_fallback_enabled") private var livingArtFallbackEnabled: Bool = true
 
     public init() {}
 
@@ -497,6 +543,19 @@ public struct SettingsAnimationsView: View {
             ) {
                 Toggle("Zahlenanimation am Zeitstrahl", isOn: $digitRollEnabled)
                     .tint(Color(hex: "#30d158"))
+            }
+            .listRowBackground(Color(white: 0.11))
+
+            Section(
+                header: Text("Cover & Artwork"),
+                footer: Text("Zeigt im Vollbild-Player offizielle Apple-Music-Motion-Cover im Endlos-Loop und optional ein sanftes Atmen als Fallback.")
+            ) {
+                Toggle("Animierte Cover (Cover-Fokus)", isOn: $animatedCoversEnabled)
+                    .tint(Color(hex: "#30d158"))
+
+                Toggle("Sanfte Cover-Bewegung (Fallback)", isOn: $livingArtFallbackEnabled)
+                    .tint(Color(hex: "#30d158"))
+                    .disabled(!animatedCoversEnabled)
             }
             .listRowBackground(Color(white: 0.11))
         }

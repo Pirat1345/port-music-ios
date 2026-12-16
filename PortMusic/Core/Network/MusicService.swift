@@ -3819,4 +3819,84 @@ public final class MusicService {
             return false
         }
     }
+
+    // MARK: - Apple Music Animated Covers
+    public struct AppleMotionCoverInfo: Sendable, Equatable {
+        public let url: URL
+        public let fallbackURL: URL?
+
+        public init(url: URL, fallbackURL: URL? = nil) {
+            self.url = url
+            self.fallbackURL = fallbackURL
+        }
+    }
+
+    private static let motionCoverLock = NSLock()
+    private static var motionCoverCache: [String: AppleMotionCoverInfo?] = [:]
+
+    public func fetchMotionCover(for track: Track, serverURL: String, token: String?) async -> AppleMotionCoverInfo? {
+        guard !track.isLive, !track.isDeviceLocal, SessionManager.shared.allowsOnlineRequests else {
+            return nil
+        }
+        let base = cleanURL(serverURL)
+        guard !base.isEmpty else { return nil }
+
+        let cacheKey = track.id.hasPrefix("apple_")
+            ? "id:\(track.id)"
+            : "q:\(track.title.lowercased())|\(track.artist.lowercased())|\((track.album ?? "").lowercased())"
+
+        Self.motionCoverLock.lock()
+        if let cached = Self.motionCoverCache[cacheKey] {
+            Self.motionCoverLock.unlock()
+            return cached
+        }
+        Self.motionCoverLock.unlock()
+
+        var components = URLComponents(string: "\(base)/api/apple/motion-cover")
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "trackId", value: track.id),
+            URLQueryItem(name: "title", value: track.title),
+            URLQueryItem(name: "artist", value: track.artist)
+        ]
+        if let album = track.album, !album.isEmpty {
+            items.append(URLQueryItem(name: "album", value: album))
+        }
+        if track.durationSeconds > 0 {
+            items.append(URLQueryItem(name: "duration", value: String(Int(track.durationSeconds.rounded()))))
+        }
+        components?.queryItems = items
+        guard let url = components?.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8.0
+        request.setValue(currentDeviceId, forHTTPHeaderField: "X-Device-ID")
+        if let tok = token, !tok.isEmpty {
+            request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            request.setValue(tok, forHTTPHeaderField: "x-session-token")
+        }
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return nil
+            }
+            let found = (json["found"] as? Bool) == true
+            let rawURL = json["url"] as? String
+            let rawFallback = json["fallbackUrl"] as? String
+            let result: AppleMotionCoverInfo? = (found && rawURL != nil)
+                ? URL(string: rawURL!).map { AppleMotionCoverInfo(url: $0, fallbackURL: rawFallback.flatMap(URL.init(string:))) }
+                : nil
+
+            Self.motionCoverLock.lock()
+            if Self.motionCoverCache.count > 200 {
+                Self.motionCoverCache.removeAll(keepingCapacity: true)
+            }
+            Self.motionCoverCache[cacheKey] = result
+            Self.motionCoverLock.unlock()
+            return result
+        } catch {
+            return nil
+        }
+    }
 }

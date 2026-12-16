@@ -126,6 +126,7 @@ public struct MainTabView: View {
     @State private var checkedOnboardingUserKeys: Set<String> = []
     @State private var isOrderOnlyNavbarSheet: Bool = false
     @State private var isKeyboardVisible: Bool = false
+    @AppStorage("ipad_app_layout_mode") private var ipadAppLayoutMode: String = "liquid_stage"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var homePath: [AppRoute] = []
@@ -145,7 +146,7 @@ public struct MainTabView: View {
     public var body: some View {
         GeometryReader { rootGeo in
             let isPad = (UIDevice.current.userInterfaceIdiom == .pad)
-            let isDesktopSidebarMode = isPad && rootGeo.size.width >= 820
+            let isDesktopSidebarMode = isPad && rootGeo.size.width >= 820 && ipadAppLayoutMode != "standard"
             let sidebarWidth: CGFloat = rootGeo.size.width >= 1020 ? 244 : 210
             let desktopContentWidth = max(320, rootGeo.size.width - (sidebarWidth + 12))
             let expectsBottomTabBar = !isPad || (horizontalSizeClass == .compact)
