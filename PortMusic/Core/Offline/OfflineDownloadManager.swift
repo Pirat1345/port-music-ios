@@ -650,15 +650,16 @@ public final class OfflineDownloadManager: ObservableObject {
                 candidates.pushCandidate(uDirect)
             }
 
-            // 1. Primaerer Download-Endpunkt mit Metadaten (fuer sauberes M4A im Backend)
+            // 1. Primaerer Download-Endpunkt (direktes M4A ohne langsame Server-Cover-Einbettung)
             if var dlComponents = URLComponents(string: "\(base)/api/tracks/\(encodedId)/download") {
                 var qItems: [URLQueryItem] = [
                     URLQueryItem(name: "title", value: track.title),
                     URLQueryItem(name: "artist", value: track.artist),
-                    URLQueryItem(name: "quality", value: downloadQuality)
+                    URLQueryItem(name: "quality", value: downloadQuality),
+                    URLQueryItem(name: "format", value: "m4a"),
+                    URLQueryItem(name: "skip_meta", value: "1")
                 ]
                 if let alb = track.album, !alb.isEmpty { qItems.append(URLQueryItem(name: "album", value: alb)) }
-                if let cov = track.coverUrl ?? track.cover, !cov.isEmpty { qItems.append(URLQueryItem(name: "cover", value: cov)) }
                 if track.durationSeconds > 0 { qItems.append(URLQueryItem(name: "duration", value: "\(track.durationSeconds)")) }
                 dlComponents.queryItems = qItems
                 if let uDl = dlComponents.url { candidates.pushCandidate(uDl) }
@@ -818,14 +819,54 @@ public final class OfflineDownloadManager: ObservableObject {
                     self.playlistDownloadTokens.removeValue(forKey: playlistId)
                 }
             }
-            for track in missing {
-                if Task.isCancelled || !SessionManager.shared.allowsDownloads {
-                    break
+            let maxConcurrent = 2
+            var nextIndex = 0
+            await withTaskGroup(of: Void.self) { group in
+                while nextIndex < min(maxConcurrent, missing.count) {
+                    let track = missing[nextIndex]
+                    nextIndex += 1
+                    group.addTask { @MainActor [weak self] in
+                        guard let self = self else { return }
+                        await self.waitBrieflyForActiveStreamStability()
+                        if Task.isCancelled || !SessionManager.shared.allowsDownloads { return }
+                        _ = await self.downloadTrack(track: track, serverURL: serverURL, token: token, playlistId: playlistId)
+                    }
                 }
-                _ = await self.downloadTrack(track: track, serverURL: serverURL, token: token, playlistId: playlistId)
+                while await group.next() != nil {
+                    if Task.isCancelled || !SessionManager.shared.allowsDownloads {
+                        group.cancelAll()
+                        break
+                    }
+                    if nextIndex < missing.count {
+                        let track = missing[nextIndex]
+                        nextIndex += 1
+                        group.addTask { @MainActor [weak self] in
+                            guard let self = self else { return }
+                            await self.waitBrieflyForActiveStreamStability()
+                            if Task.isCancelled || !SessionManager.shared.allowsDownloads { return }
+                            _ = await self.downloadTrack(track: track, serverURL: serverURL, token: token, playlistId: playlistId)
+                        }
+                    }
+                }
             }
         }
         playlistDownloadTasks[playlistId] = task
+    }
+
+    /// Wartet kurz (maximal 4s), falls der aktive Online-Stream gerade puffert,
+    /// damit neue Bulk-Downloads die laufende Wiedergabe nicht ausbremsen.
+    private func waitBrieflyForActiveStreamStability() async {
+        for _ in 0..<16 {
+            if Task.isCancelled || !SessionManager.shared.allowsDownloads {
+                return
+            }
+            let player = AudioPlayerManager.shared
+            let streamStalled = player.isPlaying && !player.isPlayingOffline && player.isBuffering
+            if !streamStalled {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
     }
 
     /// Synchronisiert eine offline vorgemerkte Playlist gegen die aktuelle Server-Trackliste:

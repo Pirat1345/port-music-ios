@@ -181,6 +181,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
         weak var activeObservedItem: AVPlayerItem? = nil
         var timeObserverToken: Any? = nil
+        var playerTimeControlObserver: NSKeyValueObservation? = nil
         var itemStatusObserver: NSKeyValueObservation? = nil
         var itemDurationObserver: NSKeyValueObservation? = nil
         var itemBufferObserver: NSKeyValueObservation? = nil
@@ -264,6 +265,22 @@ public final class AudioPlayerManager: ObservableObject {
                 let sec = time.seconds
                 Task { @MainActor [weak self] in
                     self?.owner?.handlePeriodicTimeTick(seconds: sec)
+                }
+            }
+        }
+
+        private func installTimeControlObserver(on player: AVQueuePlayer) {
+            playerTimeControlObserver?.invalidate()
+            playerTimeControlObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+                guard let self else { return }
+                let status = observedPlayer.timeControlStatus
+                let reason = observedPlayer.reasonForWaitingToPlay
+                self.controlQueue.async { [weak self] in
+                    guard let self else { return }
+                    let generation = self.currentGeneration()
+                    Task { @MainActor [weak owner = self.owner] in
+                        owner?.onEngineTimeControlStatusChanged(generation: generation, status: status, reason: reason)
+                    }
                 }
             }
         }
@@ -395,14 +412,15 @@ public final class AudioPlayerManager: ObservableObject {
                     self.cancelItemLoading(reusedPreload?.item)
                     if isOffline {
                         playerItem = AVPlayerItem(url: playbackURL)
+                        playerItem.preferredForwardBufferDuration = 6.0
                     } else {
                         let asset = AVURLAsset(
                             url: playbackURL,
                             options: [AVURLAssetAllowsCellularAccessKey: allowsCellular]
                         )
                         playerItem = AVPlayerItem(asset: asset)
+                        playerItem.preferredForwardBufferDuration = isLive ? 4.0 : 16.0
                     }
-                    playerItem.preferredForwardBufferDuration = 6.0
                 }
 
                 // Pruefen ob waehrend Item-Erzeugung schon weiter-geskippt wurde
@@ -442,6 +460,7 @@ public final class AudioPlayerManager: ObservableObject {
                     newPlayer.allowsExternalPlayback = true
                     self.player = newPlayer
                     self.installPeriodicTimeObserver(on: newPlayer)
+                    self.installTimeControlObserver(on: newPlayer)
                 }
 
                 guard self.currentGeneration() == generation else { return }
@@ -547,6 +566,8 @@ public final class AudioPlayerManager: ObservableObject {
                     self.cancelItemLoading(p.currentItem)
                     p.replaceCurrentItem(with: nil)
                     if resetPlayer {
+                        self.playerTimeControlObserver?.invalidate()
+                        self.playerTimeControlObserver = nil
                         if let token = self.timeObserverToken {
                             p.removeTimeObserver(token)
                             self.timeObserverToken = nil
@@ -604,7 +625,7 @@ public final class AudioPlayerManager: ObservableObject {
                             item.preferredPeakBitRate = 96_000
                             item.preferredForwardBufferDuration = 12.0
                         } else {
-                            item.preferredForwardBufferDuration = 6.0
+                            item.preferredForwardBufferDuration = isOffline ? 6.0 : 16.0
                         }
                     }
                     let pre = PreloadedPlayerItem(
@@ -2545,12 +2566,49 @@ public final class AudioPlayerManager: ObservableObject {
     private func onEngineItemBufferChanged(generation: Int, likelyToKeepUp: Bool, status: AVPlayerItem.Status) {
         guard generation == self.latestEngineGeneration else { return }
         self.isEngineItemLikelyToKeepUp = likelyToKeepUp || (status == .readyToPlay)
+        let wasBuffering = self.isBuffering
         if likelyToKeepUp {
             self.bufferingGraceWorkItem?.cancel()
             self.bufferingGraceWorkItem = nil
             self.isBuffering = false
         } else if self.isPlaying {
             self.scheduleBufferingIndicatorIfNeeded(forGeneration: generation)
+        }
+        if self.isBuffering != wasBuffering {
+            self.updateNowPlayingInfo()
+        }
+    }
+
+    private func onEngineTimeControlStatusChanged(
+        generation: Int,
+        status: AVPlayer.TimeControlStatus,
+        reason: AVPlayer.WaitingReason?
+    ) {
+        guard generation == self.latestEngineGeneration else { return }
+        let wasBuffering = self.isBuffering
+        switch status {
+        case .waitingToPlayAtSpecifiedRate:
+            if self.isPlaying && reason != .noItemToPlay {
+                self.isEngineItemLikelyToKeepUp = false
+                self.bufferingGraceWorkItem?.cancel()
+                self.bufferingGraceWorkItem = nil
+                self.isBuffering = true
+            }
+        case .playing:
+            self.bufferingGraceWorkItem?.cancel()
+            self.bufferingGraceWorkItem = nil
+            self.isBuffering = false
+        case .paused:
+            if !self.isPlaying {
+                self.bufferingGraceWorkItem?.cancel()
+                self.bufferingGraceWorkItem = nil
+                self.isBuffering = false
+            }
+        @unknown default:
+            break
+        }
+        if self.isBuffering != wasBuffering {
+            self.updateNowPlayingInfo()
         }
     }
 
@@ -2714,7 +2772,10 @@ public final class AudioPlayerManager: ObservableObject {
                       self.latestEngineGeneration == generation,
                       self.isPlaying,
                       !self.isEngineItemLikelyToKeepUp else { return }
-                self.isBuffering = true
+                if !self.isBuffering {
+                    self.isBuffering = true
+                    self.updateNowPlayingInfo()
+                }
             }
         }
         bufferingGraceWorkItem = work
@@ -3090,7 +3151,7 @@ public final class AudioPlayerManager: ObservableObject {
         let trackArtist = track.artist
         let trackAlbum = track.album
         let trackIsLive = track.isLive
-        let playing = isPlaying
+        let playing = isPlaying && !isBuffering
         let artwork = nowPlayingArtwork
 
         let work = DispatchWorkItem {
