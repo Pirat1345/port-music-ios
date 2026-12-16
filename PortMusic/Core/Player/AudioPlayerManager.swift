@@ -419,7 +419,7 @@ public final class AudioPlayerManager: ObservableObject {
                             options: [AVURLAssetAllowsCellularAccessKey: allowsCellular]
                         )
                         playerItem = AVPlayerItem(asset: asset)
-                        playerItem.preferredForwardBufferDuration = isLive ? 4.0 : 16.0
+                        playerItem.preferredForwardBufferDuration = isLive ? 4.0 : 6.0
                     }
                 }
 
@@ -625,7 +625,7 @@ public final class AudioPlayerManager: ObservableObject {
                             item.preferredPeakBitRate = 96_000
                             item.preferredForwardBufferDuration = 12.0
                         } else {
-                            item.preferredForwardBufferDuration = isOffline ? 6.0 : 16.0
+                            item.preferredForwardBufferDuration = 6.0
                         }
                     }
                     let pre = PreloadedPlayerItem(
