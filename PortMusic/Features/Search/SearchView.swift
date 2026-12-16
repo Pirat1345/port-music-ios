@@ -116,12 +116,14 @@ public struct SearchView: View {
 
     private func activateSearch() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             isSearchActive = true
         }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            isSearchFieldFocused = true
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            if self.isSearchActive {
+                self.isSearchFieldFocused = true
+            }
         }
         Task {
             await ensureLibrarySearchIndexLoaded()
@@ -135,7 +137,7 @@ public struct SearchView: View {
         searchGeneration &+= 1
         isSearching = false
         isSearchFieldFocused = false
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             isSearchActive = false
             searchQuery = ""
             searchResponse = nil
@@ -149,14 +151,24 @@ public struct SearchView: View {
             Color.black
                 .ignoresSafeArea()
 
-            if isSearchActive {
-                activeSearchContainer
-                    .transition(.opacity)
-                    .zIndex(2)
-            } else {
-                idleBrowseScrollView
-                    .transition(.opacity)
-                    .zIndex(1)
+            VStack(spacing: 0) {
+                if !isSearchActive {
+                    searchTopHeaderBar
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                persistentSearchTopControls
+                    .padding(.horizontal, 20)
+                    .padding(.top, isSearchActive ? (6 + extraTopInset) : 6)
+                    .padding(.bottom, 10)
+
+                if isSearchActive {
+                    activeSearchResultsArea
+                        .transition(.opacity)
+                } else {
+                    idleBrowseScrollView
+                        .transition(.opacity)
+                }
             }
         }
         .ignoresSafeArea(edges: .bottom)
@@ -177,89 +189,81 @@ public struct SearchView: View {
         }
         .onChange(of: searchQuery) { newValue in
             if !newValue.isEmpty && !isSearchActive {
-                isSearchActive = true
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    isSearchActive = true
+                }
             }
         }
     }
 
     private var idleBrowseScrollView: some View {
         ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                searchTopHeaderBar
+            VStack(alignment: .leading, spacing: isPhoneLandscape ? 18 : 26) {
+                idleDiscoverView
 
-                Section {
-                    VStack(alignment: .leading, spacing: isPhoneLandscape ? 18 : 26) {
-                        idleDiscoverView
-
-                        // Abstand fuer MiniPlayer & TabBar
-                        Spacer(minLength: bottomReserveHeight)
-                    }
-                    .padding(.top, 10)
-                } header: {
-                    pinnedIdleSearchBarHeader
-                }
+                // Abstand fuer MiniPlayer & TabBar
+                Spacer(minLength: bottomReserveHeight)
             }
+            .padding(.top, 10)
         }
         .portScrollEdgeEffectSoftTop()
         .ignoresSafeArea(edges: .bottom)
     }
 
-    private var activeSearchContainer: some View {
+    @ViewBuilder
+    private var activeSearchResultsArea: some View {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        return Group {
-            if trimmed.isEmpty {
-                if !recentSearches.isEmpty || !topGenres.isEmpty {
-                    ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if !topGenres.isEmpty {
-                                topGenresSuggestionsSection
-                            }
-                            if !recentSearches.isEmpty {
-                                recentSearchesSection
-                            }
-                            Spacer(minLength: 160)
-                        }
-                        .padding(.top, 10)
-                    }
-                    .portScrollEdgeEffectSoftTop()
-                    .scrollDismissesKeyboard(.interactively)
-                } else {
-                    emptyRecentSearchesFocusedView
-                }
-            } else {
+        if trimmed.isEmpty || (searchScope == "Katalog" && trimmed.count < 2 && !hasSearched) {
+            if !recentSearches.isEmpty || !topGenres.isEmpty {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        filterPillsSection
-                            .padding(.top, 6)
-
-                        if searchScope == "Bibliothek" {
-                            librarySearchResultsView(query: trimmed)
-                        } else {
-                            if isSearching && searchResponse == nil && fallbackTracks.isEmpty {
-                                loadingView
-                            } else if hasSearched && isEmptyResults {
-                                emptyResultsView
-                            } else {
-                                activeResultsView
-                            }
+                        if !trimmed.isEmpty {
+                            Text("Tippe noch mindestens einen weiteren Buchstaben oder drücke Suchen.")
+                                .font(.system(size: 13))
+                                .foregroundColor(Color.white.opacity(0.45))
+                                .padding(.horizontal, 20)
                         }
-
-                        // Abstand fuer MiniPlayer & TabBar
-                        Spacer(minLength: bottomReserveHeight)
+                        if !topGenres.isEmpty {
+                            topGenresSuggestionsSection
+                        }
+                        if !recentSearches.isEmpty {
+                            recentSearchesSection
+                        }
+                        Spacer(minLength: 160)
                     }
+                    .padding(.top, 10)
                 }
                 .portScrollEdgeEffectSoftTop()
                 .scrollDismissesKeyboard(.interactively)
+            } else {
+                emptyRecentSearchesFocusedView
             }
+        } else {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    filterPillsSection
+                        .padding(.top, 6)
+
+                    if searchScope == "Bibliothek" {
+                        librarySearchResultsView(query: trimmed)
+                    } else {
+                        if isSearching && searchResponse == nil && fallbackTracks.isEmpty {
+                            loadingView
+                        } else if hasSearched && isEmptyResults {
+                            emptyResultsView
+                        } else {
+                            activeResultsView
+                        }
+                    }
+
+                    // Abstand fuer MiniPlayer & TabBar
+                    Spacer(minLength: bottomReserveHeight)
+                }
+            }
+            .portScrollEdgeEffectSoftTop()
+            .scrollDismissesKeyboard(.interactively)
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            activeSearchTopControls
-                .padding(.horizontal, 20)
-                .padding(.top, 6 + extraTopInset)
-                .padding(.bottom, 10)
-        }
-        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     private var emptyRecentSearchesFocusedView: some View {
@@ -333,50 +337,19 @@ public struct SearchView: View {
         .padding(.bottom, isPhoneLandscape ? 4 : 10)
     }
 
-    private var pinnedIdleSearchBarHeader: some View {
-        Button {
-            activateSearch()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(Color.white.opacity(0.65))
-
-                Text("Künstler:innen, Titel, Songtexte...")
-                    .font(.system(size: 15))
-                    .foregroundColor(Color.white.opacity(0.55))
-                    .lineLimit(1)
-
-                Spacer()
-
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 15))
-                    .foregroundColor(Color.white.opacity(0.60))
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            .contentShape(Capsule())
-            .portLiquidGlassCapsule(interactive: true)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 20)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-    }
-
-    private var activeSearchTopControls: some View {
+    private var persistentSearchTopControls: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(Color.white.opacity(0.55))
+                        .foregroundColor(Color.white.opacity(isSearchActive ? 0.55 : 0.65))
 
                     TextField(
                         "",
                         text: $searchQuery,
                         prompt: Text("Künstler:innen, Titel, Songtexte...")
-                            .foregroundColor(Color.white.opacity(0.40))
+                            .foregroundColor(Color.white.opacity(isSearchActive ? 0.40 : 0.55))
                     )
                     .font(.system(size: 15))
                     .foregroundColor(PortColors.textPrimary)
@@ -386,6 +359,7 @@ public struct SearchView: View {
                     .disableAutocorrection(true)
                     .submitLabel(.search)
                     .focused($isSearchFieldFocused)
+                    .allowsHitTesting(isSearchActive)
                     .onChange(of: searchQuery) { newValue in
                         scheduleDebouncedSearch(query: newValue)
                     }
@@ -393,8 +367,9 @@ public struct SearchView: View {
                         submitSearch(query: searchQuery)
                     }
 
-                    if !searchQuery.isEmpty {
+                    if isSearchActive && !searchQuery.isEmpty {
                         Button(action: {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             searchTask?.cancel()
                             autoSaveTask?.cancel()
                             searchGeneration &+= 1
@@ -403,85 +378,110 @@ public struct SearchView: View {
                             searchResponse = nil
                             fallbackTracks = []
                             hasSearched = false
+                            isSearchFieldFocused = true
                         }) {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 16))
-                                .foregroundColor(Color.white.opacity(0.60))
+                                .font(.system(size: 17))
+                                .foregroundColor(Color.white.opacity(0.65))
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(PlainButtonStyle())
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Eingabe löschen")
                     } else {
                         Image(systemName: "mic.fill")
                             .font(.system(size: 15))
-                            .foregroundColor(Color.white.opacity(0.45))
+                            .foregroundColor(Color.white.opacity(isSearchActive ? 0.45 : 0.60))
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.leading, 14)
+                .padding(.trailing, isSearchActive && !searchQuery.isEmpty ? 6 : 14)
                 .frame(height: 44)
-                .portLiquidGlassCapsule(interactive: true)
-
-                Button(action: {
-                    deactivateSearch()
-                }) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                        .portLiquidGlassCircle(interactive: true)
-                }
-                .buttonStyle(PlainButtonStyle())
-                .accessibilityLabel("Suche schließen")
-            }
-
-            // 2-Segment Liquid Glass Switch ("Katalog" vs. "Bibliothek") - nur bei aktiver Suche
-            HStack(spacing: 0) {
-                ForEach(searchScopeOptions, id: \.self) { scope in
-                    let isSelected = (searchScope == scope)
-                    Button(action: {
-                        let generator = UIImpactFeedbackGenerator(style: .light)
-                        generator.impactOccurred()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                            searchScope = scope
+                // interactive: false verhindert, dass iOS-26-Glass-Gesten das Löschen-Symbol oder TextField blockieren
+                .portLiquidGlassCapsule(interactive: false)
+                .overlay {
+                    if !isSearchActive {
+                        Button {
+                            activateSearch()
+                        } label: {
+                            Color.clear
+                                .contentShape(Capsule())
                         }
-                        if scope == "Bibliothek" {
-                            Task { await ensureLibrarySearchIndexLoaded() }
-                        } else {
-                            let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !q.isEmpty && searchResponse == nil && !isSearching {
-                                Task { await executeSearch(query: q, saveHistory: false) }
-                            }
-                        }
-                    }) {
-                        ZStack {
-                            if isSelected {
-                                Capsule()
-                                    .fill(Color.white.opacity(0.20))
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(
-                                                LinearGradient(
-                                                    colors: [Color.white.opacity(0.32), Color.white.opacity(0.08)],
-                                                    startPoint: .top,
-                                                    endPoint: .bottom
-                                                ),
-                                                lineWidth: 0.5
-                                            )
-                                    )
-                                    .matchedGeometryEffect(id: "active_scope_tab", in: searchScopeNamespace)
-                            }
-                            Text(scope)
-                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
-                                .foregroundColor(isSelected ? .white : Color.white.opacity(0.70))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 30)
-                        .contentShape(Capsule())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(PlainButtonStyle())
+                }
+
+                if isSearchActive {
+                    Button(action: {
+                        deactivateSearch()
+                    }) {
+                        Text("Abbrechen")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(height: 44)
+                            .contentShape(Capsule())
+                            .portLiquidGlassCapsule(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .accessibilityLabel("Suche abbrechen")
                 }
             }
-            .padding(3)
-            .portLiquidGlassCapsule(interactive: true)
+
+            if isSearchActive {
+                // 2-Segment Liquid Glass Switch ("Katalog" vs. "Bibliothek") - nur bei aktiver Suche
+                HStack(spacing: 0) {
+                    ForEach(searchScopeOptions, id: \.self) { scope in
+                        let isSelected = (searchScope == scope)
+                        Button(action: {
+                            let generator = UIImpactFeedbackGenerator(style: .light)
+                            generator.impactOccurred()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                searchScope = scope
+                            }
+                            if scope == "Bibliothek" {
+                                Task { await ensureLibrarySearchIndexLoaded() }
+                            } else {
+                                let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if q.count >= 2 && searchResponse == nil && !isSearching {
+                                    Task { await executeSearch(query: q, saveHistory: false) }
+                                }
+                            }
+                        }) {
+                            ZStack {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.20))
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(
+                                                    LinearGradient(
+                                                        colors: [Color.white.opacity(0.32), Color.white.opacity(0.08)],
+                                                        startPoint: .top,
+                                                        endPoint: .bottom
+                                                    ),
+                                                    lineWidth: 0.5
+                                                )
+                                        )
+                                        .matchedGeometryEffect(id: "active_scope_tab", in: searchScopeNamespace)
+                                }
+                                Text(scope)
+                                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
+                                    .foregroundColor(isSelected ? .white : Color.white.opacity(0.70))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .padding(3)
+                .portLiquidGlassCapsule(interactive: true)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
     }
 
@@ -607,6 +607,8 @@ public struct SearchView: View {
                                 Text(query)
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 200, alignment: .leading)
                             }
 
                             Button(action: {
@@ -965,7 +967,19 @@ public struct SearchView: View {
     // MARK: - Top Result Hero Card
     @ViewBuilder
     private func topResultHeroCard(tracks: [Track], artists: [DiscoveryArtist]) -> some View {
-        if let topArtist = artists.first, searchQuery.lowercased().contains(topArtist.name.lowercased()) || topArtist.name.lowercased().contains(searchQuery.lowercased()) {
+        let qLower = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let showArtistAsHero: Bool = {
+            guard let topArtist = artists.first else { return false }
+            let aLower = topArtist.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let strongMatch = (aLower == qLower) || (qLower.count >= 4 && aLower.hasPrefix(qLower))
+            let hasCredibility = (topArtist.nbFan ?? 0) >= 1_000 || (topArtist.picture?.isEmpty == false)
+            if tracks.isEmpty {
+                return aLower.contains(qLower) || qLower.contains(aLower)
+            }
+            return strongMatch && hasCredibility
+        }()
+
+        if showArtistAsHero, let topArtist = artists.first {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Bester Treffer")
                     .font(.system(size: 18, weight: .bold))
@@ -1227,12 +1241,21 @@ public struct SearchView: View {
         if searchScope == "Bibliothek" {
             hasSearched = true
             searchTask = Task {
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                try? await Task.sleep(nanoseconds: 300_000_000)
                 if !Task.isCancelled {
                     await ensureLibrarySearchIndexLoaded()
                 }
             }
         } else {
+            // Bei Katalog-Suche erst ab 2 Zeichen live suchen (bei 1 Buchstaben Verlauf & Tastatur ruhig lassen)
+            guard trimmed.count >= 2 else {
+                searchGeneration &+= 1
+                isSearching = false
+                searchResponse = nil
+                fallbackTracks = []
+                hasSearched = false
+                return
+            }
             searchTask = Task {
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 if !Task.isCancelled {
@@ -1287,10 +1310,13 @@ public struct SearchView: View {
         }
 
         let token = SessionManager.shared.currentToken
-        async let discoveryResult = MusicService.shared.fetchDiscoverySearch(query: query, serverURL: serverURL, token: token)
-        async let fallbackResult = MusicService.shared.search(query: query, serverURL: serverURL, token: token)
-
-        let (disc, fb) = await (discoveryResult, fallbackResult)
+        let disc = await MusicService.shared.fetchDiscoverySearch(query: query, serverURL: serverURL, token: token)
+        let fb: [Track]
+        if let disc, !(disc.tracks?.isEmpty ?? true) {
+            fb = []
+        } else {
+            fb = await MusicService.shared.search(query: query, serverURL: serverURL, token: token)
+        }
 
         await MainActor.run {
             let currentTrimmed = self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1930,15 +1956,33 @@ public struct SearchView: View {
         }
     }
 
+    private func sanitizeRecentSearchQuery(_ raw: String) -> String? {
+        if raw.contains("\n") || raw.contains("\r") {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, trimmed.count <= 80 else {
+            return nil
+        }
+        let lower = trimmed.lowercased()
+        if lower.contains("[api audit]")
+            || lower.contains("port_music_server::")
+            || lower.contains("-> get /api/")
+            || lower.contains("-> put /api/")
+            || lower.contains("-> post /api/") {
+            return nil
+        }
+        return trimmed
+    }
+
     private func loadRecentSearchesLocally() {
         if let saved = UserDefaults.standard.stringArray(forKey: "port_music_recent_searches") {
-            self.recentSearches = saved
+            self.recentSearches = saved.compactMap { sanitizeRecentSearchQuery($0) }
         }
     }
 
     private func saveRecentSearch(_ query: String) async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return }
+        guard let trimmed = sanitizeRecentSearchQuery(query) else { return }
 
         var current = recentSearches.filter { $0.lowercased() != trimmed.lowercased() }
         current.insert(trimmed, at: 0)

@@ -2590,9 +2590,15 @@ public final class AudioPlayerManager: ObservableObject {
         case .waitingToPlayAtSpecifiedRate:
             if self.isPlaying && reason != .noItemToPlay {
                 self.isEngineItemLikelyToKeepUp = false
-                self.bufferingGraceWorkItem?.cancel()
-                self.bufferingGraceWorkItem = nil
-                self.isBuffering = true
+                if self.isEngineItemActivated && self.currentTime > 1.0 {
+                    // Mitten im Song gestoppt -> Lockscreen-Timer & Anzeige sofort pausieren
+                    self.bufferingGraceWorkItem?.cancel()
+                    self.bufferingGraceWorkItem = nil
+                    self.isBuffering = true
+                } else if !self.isBuffering && self.bufferingGraceWorkItem == nil {
+                    // Bei schnellem Track-Wechsel keinen kurzen Spinner-Flash anzeigen
+                    self.scheduleBufferingIndicatorIfNeeded(forGeneration: generation)
+                }
             }
         case .playing:
             self.bufferingGraceWorkItem?.cancel()
@@ -2764,7 +2770,7 @@ public final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func scheduleBufferingIndicatorIfNeeded(forGeneration generation: Int) {
+    private func scheduleBufferingIndicatorIfNeeded(forGeneration generation: Int, delay: TimeInterval = 0.90) {
         bufferingGraceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
@@ -2779,7 +2785,7 @@ public final class AudioPlayerManager: ObservableObject {
             }
         }
         bufferingGraceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func clearPreloadedItems(keepOfflineOnly: Bool) {

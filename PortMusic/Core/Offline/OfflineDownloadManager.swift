@@ -523,6 +523,15 @@ public final class OfflineDownloadManager: ObservableObject {
     }
 
     private func enrichTrackWithLocalCover(_ record: OfflineTrackRecord) -> Track {
+        // Behalte die echte Online-Cover-URL auf dem Track-Objekt bei (PortCoverImage und AudioPlayerManager
+        // bevorzugen lokal gecachte Offline-Cover bereits automatisch über localCoverFileURL(for:)),
+        // damit file://-Pfade niemals in Listening-Events oder Server-State gelangen.
+        let existingCover = record.track.coverUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !existingCover.isEmpty,
+           !existingCover.lowercased().hasPrefix("file:"),
+           !existingCover.contains("default-cover") {
+            return record.track
+        }
         if let covURL = localCoverFileURL(for: record.track.id) {
             return Track(
                 id: record.track.id,

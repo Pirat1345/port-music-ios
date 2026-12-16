@@ -1563,15 +1563,16 @@ public final class MusicService {
 
     private static func sanitizeStatsCoverUrl(_ raw: String?) -> String {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return "/default-cover.svg"
+            return ""
         }
         let lower = trimmed.lowercased()
-        if lower.hasPrefix("file:")
+        if lower.contains("default-cover")
+            || lower.hasPrefix("file:")
             || lower.hasPrefix("capacitor:")
             || lower.hasPrefix("content:")
             || lower.hasPrefix("ph:")
             || lower.hasPrefix("assets-library:") {
-            return "/default-cover.svg"
+            return ""
         }
         return trimmed
     }
