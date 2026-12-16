@@ -127,6 +127,8 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         private var motionPlayer: AVQueuePlayer? = nil
         private var motionLooper: AVPlayerLooper? = nil
         private var motionStatusObserver: NSKeyValueObservation? = nil
+        private var motionReadyObserver: NSKeyValueObservation? = nil
+        private var motionLooperObserver: NSKeyValueObservation? = nil
         private var usingFallbackMotionURL: Bool = false
         private var isVideoVisible: Bool = false
 
@@ -207,6 +209,10 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         func clearMotionVideo() {
             motionStatusObserver?.invalidate()
             motionStatusObserver = nil
+            motionReadyObserver?.invalidate()
+            motionReadyObserver = nil
+            motionLooperObserver?.invalidate()
+            motionLooperObserver = nil
             motionLooper?.disableLooping()
             motionLooper = nil
             motionPlayer?.pause()
@@ -247,6 +253,16 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
             }
         }
 
+        private func fallbackOrClearMotionVideo(for queuePlayer: AVQueuePlayer, isPlaying: Bool) {
+            guard self.motionPlayer === queuePlayer else { return }
+            if !self.usingFallbackMotionURL, let fallback = self.currentMotionFallbackURL {
+                self.usingFallbackMotionURL = true
+                self.startMotionPlayer(with: fallback, isPlaying: self.currentIsPlaying ?? isPlaying)
+            } else {
+                self.clearMotionVideo()
+            }
+        }
+
         private func startMotionPlayer(with url: URL, isPlaying: Bool) {
             clearMotionVideo()
             let asset = AVURLAsset(url: url)
@@ -264,26 +280,58 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
             self.videoLayer.player = queuePlayer
             self.videoLayer.isHidden = false
 
-            self.motionStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            // AVPlayerLooper copies templateItem into loopingPlayerItems instead of attaching
+            // templateItem directly to AVQueuePlayer, so observe the layer readiness, looper status,
+            // and active player item status rather than templateItem.status.
+            self.motionReadyObserver = self.videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+                let isReady = layer.isReadyForDisplay
                 Task { @MainActor [weak self] in
-                    guard let self, self.motionPlayer === queuePlayer else { return }
-                    switch observedItem.status {
-                    case .readyToPlay:
+                    guard let self, self.motionPlayer === queuePlayer, isReady else { return }
+                    if !self.isVideoVisible {
                         self.isVideoVisible = true
+                        self.videoLayer.isHidden = false
                         CATransaction.begin()
                         CATransaction.setAnimationDuration(0.45)
                         self.videoLayer.opacity = 1.0
                         CATransaction.commit()
-                        if self.currentIsPlaying == true {
+                    }
+                    if self.currentIsPlaying == true && queuePlayer.rate == 0 {
+                        queuePlayer.play()
+                    }
+                }
+            }
+
+            self.motionLooperObserver = looper.observe(\.status, options: [.initial, .new]) { [weak self] observedLooper, _ in
+                let looperStatus = observedLooper.status
+                Task { @MainActor [weak self] in
+                    guard let self, self.motionPlayer === queuePlayer else { return }
+                    if looperStatus == .failed {
+                        self.fallbackOrClearMotionVideo(for: queuePlayer, isPlaying: isPlaying)
+                    } else if looperStatus == .ready && self.currentIsPlaying == true && queuePlayer.rate == 0 {
+                        queuePlayer.play()
+                    }
+                }
+            }
+
+            self.motionStatusObserver = queuePlayer.observe(\.currentItem?.status, options: [.initial, .new]) { [weak self] observedPlayer, _ in
+                let itemStatus = observedPlayer.currentItem?.status
+                Task { @MainActor [weak self] in
+                    guard let self, self.motionPlayer === queuePlayer else { return }
+                    switch itemStatus {
+                    case .readyToPlay:
+                        if !self.isVideoVisible && self.videoLayer.isReadyForDisplay {
+                            self.isVideoVisible = true
+                            self.videoLayer.isHidden = false
+                            CATransaction.begin()
+                            CATransaction.setAnimationDuration(0.45)
+                            self.videoLayer.opacity = 1.0
+                            CATransaction.commit()
+                        }
+                        if self.currentIsPlaying == true && queuePlayer.rate == 0 {
                             queuePlayer.play()
                         }
                     case .failed:
-                        if !self.usingFallbackMotionURL, let fallback = self.currentMotionFallbackURL {
-                            self.usingFallbackMotionURL = true
-                            self.startMotionPlayer(with: fallback, isPlaying: self.currentIsPlaying ?? isPlaying)
-                        } else {
-                            self.clearMotionVideo()
-                        }
+                        self.fallbackOrClearMotionVideo(for: queuePlayer, isPlaying: isPlaying)
                     default:
                         break
                     }
@@ -767,8 +815,8 @@ public struct FullscreenPlayerView: View {
                 },
                 content: playerContent
             )
-            .task(id: player.currentTrack?.id) {
-                if motionCoverTrackId != player.currentTrack?.id {
+            .task(id: "\(player.currentTrack?.id ?? "")|\(animatedCoversEnabled)") {
+                if motionCoverTrackId != player.currentTrack?.id || !animatedCoversEnabled {
                     motionCoverInfo = nil
                     motionCoverTrackId = player.currentTrack?.id
                 }
@@ -1987,7 +2035,12 @@ public struct FullscreenPlayerView: View {
             return
         }
 
-        async let serverFavTask = MusicService.shared.checkIsFavorite(trackId: track.id, serverURL: serverURL, token: token)
+        async let serverFavTask = MusicService.shared.checkIsFavorite(
+            trackId: track.id,
+            serverURL: serverURL,
+            token: token,
+            forceRefresh: true
+        )
         let shouldLoadMotion = animatedCoversEnabled && !track.isLive && !track.isDeviceLocal
         async let motionCoverTask: MusicService.AppleMotionCoverInfo? = shouldLoadMotion
             ? MusicService.shared.fetchMotionCover(for: track, serverURL: serverURL, token: token)

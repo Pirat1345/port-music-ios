@@ -441,7 +441,7 @@ public struct LikedSongsView: View {
         }
 
         let token = SessionManager.shared.currentToken
-        let fetched = await MusicService.shared.fetchFavorites(serverURL: serverURL, token: token)
+        let fetched = await MusicService.shared.fetchFavorites(serverURL: serverURL, token: token, forceRefresh: true)
         await MainActor.run {
             if !SessionManager.shared.isOfflineMode {
                 self.favorites = fetched

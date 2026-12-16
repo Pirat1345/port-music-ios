@@ -160,13 +160,14 @@ private actor MusicServiceReadCoordinator {
 
     func runFavoriteCheck(
         key: String,
-        ttl: TimeInterval = 120.0,
+        ttl: TimeInterval = 3.0,
+        forceRefresh: Bool = false,
         loader: @escaping () async -> Bool
     ) async -> Bool {
-        if let entry = cachedFavoriteChecks[key], Date().timeIntervalSince(entry.storedAt) < ttl {
+        if !forceRefresh, let entry = cachedFavoriteChecks[key], Date().timeIntervalSince(entry.storedAt) < ttl {
             return entry.value
         }
-        if let existing = inFlightFavoriteChecks[key] {
+        if !forceRefresh, let existing = inFlightFavoriteChecks[key] {
             return await existing.task.value
         }
         let opToken = UUID()
@@ -209,6 +210,11 @@ private actor MusicServiceReadCoordinator {
     func invalidateFavorites() {
         inFlightFavorites.removeAll()
         cachedFavorites.removeAll()
+        inFlightFavoriteChecks.removeAll()
+        cachedFavoriteChecks.removeAll()
+    }
+
+    func invalidateFavoriteChecks() {
         inFlightFavoriteChecks.removeAll()
         cachedFavoriteChecks.removeAll()
     }
@@ -2212,6 +2218,9 @@ public final class MusicService {
         }
 
         if outcome.serverResponded {
+            if !outcome.fromCache {
+                await readCoordinator.invalidateFavoriteChecks()
+            }
             return await MainActor.run {
                 SessionManager.shared.setOfflineMode(false)
                 if outcome.fromCache {
@@ -2230,7 +2239,12 @@ public final class MusicService {
     }
 
     // MARK: - Check Favorite (/api/favorites/:id)
-    public func checkIsFavorite(trackId: String, serverURL: String, token: String?) async -> Bool {
+    public func checkIsFavorite(
+        trackId: String,
+        serverURL: String,
+        token: String?,
+        forceRefresh: Bool = false
+    ) async -> Bool {
         let trimmed = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix(Track.deviceLocalPrefix) else { return false }
 
@@ -2248,7 +2262,7 @@ public final class MusicService {
         guard let url = URL(string: "\(base)/api/favorites/\(encodedId)") else { return false }
 
         let checkKey = "\(base)|\(token ?? "")|\(trimmed)"
-        return await readCoordinator.runFavoriteCheck(key: checkKey) { [weak self] in
+        return await readCoordinator.runFavoriteCheck(key: checkKey, forceRefresh: forceRefresh) { [weak self] in
             guard let self else {
                 return await MainActor.run { FavoritesManager.shared.isFavorite(trackId: trimmed) }
             }
@@ -3832,7 +3846,7 @@ public final class MusicService {
     }
 
     private static let motionCoverLock = NSLock()
-    private static var motionCoverCache: [String: AppleMotionCoverInfo?] = [:]
+    private static var motionCoverCache: [String: AppleMotionCoverInfo] = [:]
 
     public func fetchMotionCover(for track: Track, serverURL: String, token: String?) async -> AppleMotionCoverInfo? {
         guard !track.isLive, !track.isDeviceLocal else {
@@ -3872,7 +3886,7 @@ public final class MusicService {
         guard let url = components?.url else { return nil }
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8.0
+        request.timeoutInterval = 12.0
         request.setValue(currentDeviceId, forHTTPHeaderField: "X-Device-ID")
         if let tok = token, !tok.isEmpty {
             request.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
@@ -3880,7 +3894,7 @@ public final class MusicService {
         }
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await discoverySession.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return nil
@@ -3892,12 +3906,14 @@ public final class MusicService {
                 ? URL(string: rawURL!).map { AppleMotionCoverInfo(url: $0, fallbackURL: rawFallback.flatMap(URL.init(string:))) }
                 : nil
 
-            Self.motionCoverLock.lock()
-            if Self.motionCoverCache.count > 200 {
-                Self.motionCoverCache.removeAll(keepingCapacity: true)
+            if let result {
+                Self.motionCoverLock.lock()
+                if Self.motionCoverCache.count > 200 {
+                    Self.motionCoverCache.removeAll(keepingCapacity: true)
+                }
+                Self.motionCoverCache[cacheKey] = result
+                Self.motionCoverLock.unlock()
             }
-            Self.motionCoverCache[cacheKey] = result
-            Self.motionCoverLock.unlock()
             return result
         } catch {
             return nil

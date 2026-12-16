@@ -585,6 +585,19 @@ public struct MainTabView: View {
         }
         .onChange(of: scenePhase) { newPhase in
             session.setAppSceneActive(newPhase == .active)
+            if newPhase == .active,
+               session.allowsOnlineRequests,
+               !session.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let tok = session.currentToken, !tok.isEmpty {
+                let serverURL = session.serverURL
+                Task {
+                    _ = await MusicService.shared.fetchFavorites(
+                        serverURL: serverURL,
+                        token: tok,
+                        forceRefresh: true
+                    )
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .portMusicOpenOnboarding)) { _ in
             showUserProfileSheet = false
