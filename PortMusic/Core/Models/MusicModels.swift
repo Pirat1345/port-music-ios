@@ -1667,6 +1667,14 @@ private func parseELRCWords(rawAfterTag: String, fallbackStart: Double?) -> (cle
 
     if tokens.count > 1 {
         let punctRegex = try? NSRegularExpression(pattern: "^[,\\.\\?!;:\\)\\]\\}%]")
+        let standaloneUmlauts: Set<String> = ["ä", "ö", "ü", "ß", "Ä", "Ö", "Ü", "ẞ"]
+        let stopWordsAfterEszett: Set<String> = [
+            "am", "an", "da", "das", "der", "die", "du", "er", "es", "ich",
+            "im", "in", "ist", "mit", "ob", "so", "um", "und", "uns", "von",
+            "vor", "was", "wie", "wir", "zu"
+        ]
+
+        // 1. Basis-Joining anhand Original-Whitespace & Satzzeichen
         for i in 0..<(tokens.count - 1) {
             let nextTrimmed = tokens[i + 1].text.trimmingCharacters(in: .whitespaces)
             let nextIsPunct: Bool = {
@@ -1676,11 +1684,66 @@ private func parseELRCWords(rawAfterTag: String, fallbackStart: Double?) -> (cle
             }()
             if nextIsPunct {
                 tokens[i].text = tokens[i].text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+                tokens[i].joined = true
             } else {
                 let endsWithSpace = tokens[i].text.hasSuffix(" ") || tokens[i].text.hasSuffix("\t")
                 let nextStartsWithSpace = tokens[i + 1].text.hasPrefix(" ") || tokens[i + 1].text.hasPrefix("\t")
                 if !endsWithSpace && !nextStartsWithSpace {
                     tokens[i].joined = true
+                }
+            }
+        }
+
+        // 2. Zerrissene Umlaute (z. B. "Tsch ü ss", "Drau ß en", "f ä llt") sauber wieder zusammenführen
+        for i in 0..<tokens.count {
+            let curTrimmed = tokens[i].text.trimmingCharacters(in: .whitespaces)
+            guard standaloneUmlauts.contains(curTrimmed) else { continue }
+
+            if i > 0 {
+                let prevTrimmed = tokens[i - 1].text.trimmingCharacters(in: .whitespaces)
+                if prevTrimmed.last?.isLetter == true {
+                    tokens[i - 1].joined = true
+                }
+            }
+
+            if i + 1 < tokens.count {
+                let nextTrimmed = tokens[i + 1].text.trimmingCharacters(in: .whitespaces)
+                if nextTrimmed.first?.isLetter == true {
+                    if curTrimmed == "ß" || curTrimmed == "ẞ" {
+                        if !stopWordsAfterEszett.contains(nextTrimmed.lowercased()) {
+                            tokens[i].joined = true
+                        }
+                    } else {
+                        tokens[i].joined = true
+                    }
+                }
+            }
+        }
+
+        // 3. Anführungszeichen (" Wort ") sauber an das eingeschlossene Wort binden
+        var insideQuotes = false
+        for i in 0..<tokens.count {
+            let curTrimmed = tokens[i].text.trimmingCharacters(in: .whitespaces)
+            if curTrimmed == "\"" || curTrimmed == "„" || curTrimmed == "“" {
+                let isExplicitOpen = (curTrimmed == "„")
+                let isExplicitClose = (curTrimmed == "“")
+                let opening = isExplicitOpen ? true : (isExplicitClose ? false : !insideQuotes)
+                if opening {
+                    if i + 1 < tokens.count {
+                        let nextTrimmed = tokens[i + 1].text.trimmingCharacters(in: .whitespaces)
+                        if nextTrimmed.first?.isLetter == true || nextTrimmed.first?.isNumber == true {
+                            tokens[i].joined = true
+                        }
+                    }
+                    insideQuotes = true
+                } else {
+                    if i > 0 {
+                        let prevTrimmed = tokens[i - 1].text.trimmingCharacters(in: .whitespaces)
+                        if prevTrimmed.last?.isLetter == true || prevTrimmed.last?.isNumber == true || prevTrimmed.last == "." || prevTrimmed.last == "!" || prevTrimmed.last == "?" {
+                            tokens[i - 1].joined = true
+                        }
+                    }
+                    insideQuotes = false
                 }
             }
         }
@@ -1696,10 +1759,22 @@ private func parseELRCWords(rawAfterTag: String, fallbackStart: Double?) -> (cle
         )
     }.filter { !$0.text.isEmpty }
 
-    let strippedTags = wordRegex.stringByReplacingMatches(in: rawAfterTag, options: [], range: fullRange, withTemplate: "")
-    let cleanText = strippedTags
-        .replacingOccurrences(of: "\\s+([,\\.?\\!;:\\)\\]\\}%])", with: "$1", options: .regularExpression)
-        .trimmingCharacters(in: .whitespaces)
+    let cleanText: String
+    if !builtWords.isEmpty {
+        var rebuilt = ""
+        for (idx, w) in builtWords.enumerated() {
+            rebuilt += w.text
+            if idx + 1 < builtWords.count && !w.joined {
+                rebuilt += " "
+            }
+        }
+        cleanText = rebuilt.trimmingCharacters(in: .whitespaces)
+    } else {
+        let strippedTags = wordRegex.stringByReplacingMatches(in: rawAfterTag, options: [], range: fullRange, withTemplate: "")
+        cleanText = strippedTags
+            .replacingOccurrences(of: "\\s+([,\\.?\\!;:\\)\\]\\}%])", with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
 
     return (cleanText, builtWords)
 }

@@ -133,17 +133,18 @@ private struct WordFlowLayout: Layout {
             clusters.append(currentCluster)
         }
 
+        let safeMaxWidth = max(1, maxWidth - 2.0)
         var rows: [WordRow] = [WordRow()]
 
         for (clusterPos, cluster) in clusters.enumerated() {
             let sizes = cluster.map { subviews[$0].sizeThatFits(.unspecified) }
-            let clusterWidth = sizes.reduce(0) { $0 + $1.width }
-            let clusterHeight = sizes.map(\.height).max() ?? 0
+            let clusterWidth = sizes.reduce(0) { $0 + ceil($1.width) }
+            let clusterHeight = sizes.map { ceil($0.height) }.max() ?? 0
             let hasTrailingSpace = (clusterPos + 1 < clusters.count)
             let leadSpace = rows[rows.count - 1].items.isEmpty ? 0 : wordSpacing
 
             if !rows[rows.count - 1].items.isEmpty,
-               rows[rows.count - 1].width + leadSpace + clusterWidth > maxWidth {
+               rows[rows.count - 1].width + leadSpace + clusterWidth > safeMaxWidth {
                 if var last = rows[rows.count - 1].items.popLast() {
                     rows[rows.count - 1].width = max(0, rows[rows.count - 1].width - last.trailingSpace)
                     last = PlacedWord(index: last.index, size: last.size, trailingSpace: 0)
@@ -248,7 +249,7 @@ public struct PortAppleMusicLyricsView: View {
         browseResumeWorkItem?.cancel()
         browseResumeWorkItem = nil
         isDragging = false
-        withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
+        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.48)) {
             isBrowsing = false
             if let proxy = scrollProxy,
                let targetId = activeScrollTargetId(at: progress.currentTime) {
@@ -334,7 +335,7 @@ public struct PortAppleMusicLyricsView: View {
                                     browseResumeWorkItem?.cancel()
                                     browseResumeWorkItem = nil
                                     isDragging = false
-                                    withAnimation(.spring(response: 0.52, dampingFraction: 0.86)) {
+                                    withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.48)) {
                                         isBrowsing = false
                                         lastAutoScrolledId = line.id
                                         proxy.scrollTo(line.id, anchor: scrollAnchor)
@@ -344,7 +345,8 @@ public struct PortAppleMusicLyricsView: View {
                             .id(line.id)
                         }
                     }
-                    .padding(.horizontal, compact ? 10 : 12)
+                    .padding(.leading, compact ? 10 : 12)
+                    .padding(.trailing, compact ? 22 : 26)
                     .padding(.top, compact ? 26 : 44)
                     .padding(.bottom, compact ? 170 : 280)
                     .background(
@@ -402,7 +404,7 @@ public struct PortAppleMusicLyricsView: View {
                     lastAutoScrolledId = id
                     let anim: Animation = reduceMotion
                         ? .easeInOut(duration: 0.25)
-                        : .spring(response: 0.56, dampingFraction: 0.86)
+                        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.50)
                     withAnimation(anim) {
                         proxy.scrollTo(id, anchor: scrollAnchor)
                     }
@@ -421,9 +423,7 @@ public struct PortAppleMusicLyricsView: View {
                     }()
                     let anim: Animation = reduceMotion
                         ? .easeInOut(duration: 0.25)
-                        : (isJump
-                           ? .easeInOut(duration: 0.35)
-                           : .spring(response: 0.58, dampingFraction: 0.86))
+                        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: isJump ? 0.36 : 0.52)
                     withAnimation(anim) {
                         proxy.scrollTo(id, anchor: scrollAnchor)
                     }
@@ -572,10 +572,11 @@ private struct AppleMusicLyricRow: View {
         let blurAnim: Animation = .easeInOut(duration: 0.42).delay(cascadeDelay)
 
         Group {
-            if isCurrent && isSynced && !line.words.isEmpty {
-                ActiveKaraokeWordLineView(
+            if isSynced && !line.words.isEmpty {
+                UnifiedKaraokeWordLineView(
                     words: line.words,
                     fontSize: effectiveFontSize,
+                    isCurrent: isCurrent,
                     isLivePlaying: isLivePlaying,
                     reduceMotion: reduceMotion
                 )
@@ -609,29 +610,44 @@ private struct AppleMusicLyricRow: View {
     }
 }
 
-// MARK: - 60 FPS Active Line Word-by-Word Sweep + Held Word Bloom
+// MARK: - Unified Word Flow (Identischer Umbruch im aktiven & inaktiven Zustand + 60 FPS Karaoke)
 
-private struct ActiveKaraokeWordLineView: View {
+private struct UnifiedKaraokeWordLineView: View {
     let words: [LyricWord]
     let fontSize: CGFloat
+    let isCurrent: Bool
     let isLivePlaying: Bool
     let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isLivePlaying)) { _ in
-            let currentTime = AudioPlayerManager.shared.liveInterpolatedPlaybackTime()
-            WordFlowLayout(
-                wordSpacing: max(5.0, fontSize * 0.25),
-                lineSpacing: max(3.0, fontSize * 0.14)
-            ) {
+        let wordSpacing = max(5.0, fontSize * 0.25)
+        let lineSpacing = max(3.0, fontSize * 0.14)
+        let font = Font.system(size: fontSize, weight: .bold)
+
+        if isCurrent {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isLivePlaying)) { _ in
+                let currentTime = AudioPlayerManager.shared.liveInterpolatedPlaybackTime()
+                WordFlowLayout(wordSpacing: wordSpacing, lineSpacing: lineSpacing) {
+                    ForEach(words) { word in
+                        ActiveKaraokeWordSpan(
+                            word: word,
+                            currentTime: currentTime,
+                            fontSize: fontSize,
+                            reduceMotion: reduceMotion
+                        )
+                        .layoutValue(key: WordJoinKey.self, value: word.joined)
+                    }
+                }
+            }
+        } else {
+            WordFlowLayout(wordSpacing: wordSpacing, lineSpacing: lineSpacing) {
                 ForEach(words) { word in
-                    ActiveKaraokeWordSpan(
-                        word: word,
-                        currentTime: currentTime,
-                        fontSize: fontSize,
-                        reduceMotion: reduceMotion
-                    )
-                    .layoutValue(key: WordJoinKey.self, value: word.joined)
+                    Text(word.text)
+                        .font(font)
+                        .tracking(-0.42)
+                        .foregroundColor(.white)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .layoutValue(key: WordJoinKey.self, value: word.joined)
                 }
             }
         }

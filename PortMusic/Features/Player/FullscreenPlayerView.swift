@@ -875,6 +875,8 @@ public struct FullscreenPlayerView: View {
     @State private var volume: Float = 0.7
     @State private var artworkDragOffset: CGFloat = 0.0
     @State private var orientationTick: Int = 0
+    @State private var landscapeControlsVisible: Bool = true
+    @State private var landscapeControlsPulse: Int = 0
 
     // Feature #18: Synced Lyrics State
     @State private var lyricsLines: [LyricLine] = []
@@ -917,10 +919,27 @@ public struct FullscreenPlayerView: View {
             sidePanelMode = next
             showLyrics = (next == .lyrics)
             showInlineQueue = (next == .queue)
+            landscapeControlsVisible = true
+            landscapeControlsPulse &+= 1
             if next == .queue {
                 isQueueCompactHeaderCollapsed = false
             }
         }
+    }
+
+    private func revealLandscapeControls(toggleIfVisible: Bool = false) {
+        if toggleIfVisible && landscapeControlsVisible && player.isPlaying && !isScrubbing && !UIAccessibility.isVoiceOverRunning {
+            withAnimation(.spring(response: 0.46, dampingFraction: 0.88)) {
+                landscapeControlsVisible = false
+            }
+            return
+        }
+        if !landscapeControlsVisible {
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
+                landscapeControlsVisible = true
+            }
+        }
+        landscapeControlsPulse &+= 1
     }
 
     private struct HardwareSafeInsets {
@@ -1035,22 +1054,31 @@ public struct FullscreenPlayerView: View {
                 .equatable()
                 .animation(.easeInOut(duration: 0.40), value: player.currentTrack?.id)
 
-                VStack(spacing: 0) {
-                    topBarSection(safeTop: safeTop, fullHeight: fullHeight, isLandscape: isPhoneLandscape)
-
-                    if isTablet && activePanel != .none {
-                        tabletSplitLayout(geo: geo, activePanel: activePanel)
-                    } else if isPhoneLandscape {
+                if isPhoneLandscape {
+                    ZStack(alignment: .top) {
                         phoneLandscapeLayout(geo: geo, hwInsets: hwInsets, activePanel: activePanel)
-                    } else if !isTablet && showLyrics {
-                        phoneLyricsLayout(geo: geo)
-                    } else if !isTablet && showInlineQueue {
-                        phoneQueueLayout(geo: geo, fullHeight: fullHeight)
-                    } else {
-                        centeredPlayerLayout(geo: geo, isTablet: isTablet)
+
+                        topBarSection(safeTop: safeTop, fullHeight: fullHeight, isLandscape: true)
+                            .opacity(activePanel == .lyrics && !landscapeControlsVisible && player.isPlaying ? 0.25 : 1.0)
+                            .animation(.easeInOut(duration: 0.35), value: landscapeControlsVisible)
                     }
+                    .frame(width: fullWidth, height: fullHeight, alignment: .top)
+                } else {
+                    VStack(spacing: 0) {
+                        topBarSection(safeTop: safeTop, fullHeight: fullHeight, isLandscape: false)
+
+                        if isTablet && activePanel != .none {
+                            tabletSplitLayout(geo: geo, activePanel: activePanel)
+                        } else if !isTablet && showLyrics {
+                            phoneLyricsLayout(geo: geo)
+                        } else if !isTablet && showInlineQueue {
+                            phoneQueueLayout(geo: geo, fullHeight: fullHeight)
+                        } else {
+                            centeredPlayerLayout(geo: geo, isTablet: isTablet)
+                        }
+                    }
+                    .frame(width: fullWidth, height: fullHeight, alignment: .top)
                 }
-                .frame(width: fullWidth, height: fullHeight, alignment: .top)
             }
             .frame(width: fullWidth, height: fullHeight)
             .clipped()
@@ -1076,6 +1104,29 @@ public struct FullscreenPlayerView: View {
                 try? await Task.sleep(nanoseconds: 160_000_000)
                 if !Task.isCancelled {
                     await loadTrackExtras()
+                }
+            }
+            .task(id: "\(isPhoneLandscape)|\(activePanel == .lyrics)|\(player.isPlaying)|\(isScrubbing)|\(landscapeControlsPulse)") {
+                guard isPhoneLandscape,
+                      activePanel == .lyrics,
+                      player.isPlaying,
+                      !isScrubbing,
+                      !UIAccessibility.isVoiceOverRunning else {
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring(response: 0.48, dampingFraction: 0.88)) {
+                    landscapeControlsVisible = false
+                }
+            }
+            .onChange(of: player.isPlaying) { playing in
+                if !playing {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                        landscapeControlsVisible = true
+                    }
+                } else {
+                    landscapeControlsPulse &+= 1
                 }
             }
         }
@@ -1192,10 +1243,10 @@ public struct FullscreenPlayerView: View {
         let safeLeading = hwInsets.leading
         let safeTrailing = hwInsets.trailing
         let safeBottom = hwInsets.bottom
-        let topBarHeight = hwInsets.top + 19
-        let availHeight = max(220, geo.size.height - topBarHeight - safeBottom)
+        let topPad = max(hwInsets.top + 6, 12)
+        let availHeight = max(240, geo.size.height - topPad - safeBottom)
         let availWidth = max(300, geo.size.width - safeLeading - safeTrailing)
-        let compact = availHeight < 350
+        let compact = availHeight < 370
 
         return Group {
             if activePanel == .none {
@@ -1209,10 +1260,10 @@ public struct FullscreenPlayerView: View {
 
                     VStack(spacing: stackSpacing) {
                         trackInfoSection
-                        scrubberContent(fixedWidth: controlsWidth)
+                        scrubberContent(fixedWidth: controlsWidth, compact: compact)
                         playbackControlsContent(compact: compact)
                         volumeSliderSection
-                        bottomActionRow
+                        bottomActionRow(compact: compact)
                     }
                     .frame(width: controlsWidth)
                 }
@@ -1221,11 +1272,17 @@ public struct FullscreenPlayerView: View {
                 let isLyricsPanel = (activePanel == .lyrics)
                 let columnGap = min(28, availWidth * (isLyricsPanel ? 0.042 : 0.032))
                 let leftWidth = isLyricsPanel
-                    ? min(max(228, availWidth * 0.36), 308)
+                    ? min(max(236, availWidth * 0.37), 312)
                     : min(max(255, availWidth * 0.41), 350)
-                let miniArt = min(max(58, availHeight * 0.22), 82)
-                let heroLyricsCover = min(max(78, availHeight - 176), leftWidth * 0.78, 162)
-                let stackSpacing: CGFloat = availHeight < 340 ? (isLyricsPanel ? 5 : 6) : 8
+                let miniArt = min(max(56, availHeight * 0.21), 78)
+                let controlsShown = !isLyricsPanel || landscapeControlsVisible || !player.isPlaying || isScrubbing || UIAccessibility.isVoiceOverRunning
+                let activeCoverSize = min(max(110, availHeight - 184), leftWidth * 0.80, 172)
+                let idleCoverSize = min(max(166, availHeight * 0.66), leftWidth * 0.94, 240)
+                let heroLyricsCover = controlsShown ? activeCoverSize : idleCoverSize
+                let metaWidth = controlsShown ? leftWidth : min(leftWidth, max(heroLyricsCover, 200))
+                let stackSpacing: CGFloat = isLyricsPanel
+                    ? (controlsShown ? (availHeight < 345 ? 4 : 6) : 12)
+                    : (availHeight < 345 ? 5 : 7)
 
                 HStack(alignment: .center, spacing: columnGap) {
                     VStack(spacing: stackSpacing) {
@@ -1233,43 +1290,55 @@ public struct FullscreenPlayerView: View {
 
                         if isLyricsPanel {
                             artworkSection(maxSize: heroLyricsCover)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    revealLandscapeControls(toggleIfVisible: true)
+                                }
 
                             HStack(alignment: .center, spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(player.currentTrack?.title ?? "Kein Titel")
-                                        .font(.system(size: 15.5, weight: .bold))
-                                        .tracking(-0.25)
+                                        .font(.system(size: controlsShown ? 15 : 17, weight: .bold))
+                                        .tracking(-0.28)
                                         .foregroundColor(.white)
                                         .lineLimit(1)
 
-                                    artistSubtitleButton(fontSize: 13, chevronSize: 9.5)
+                                    artistSubtitleButton(fontSize: controlsShown ? 12.5 : 14, chevronSize: 9.5)
                                 }
 
                                 Spacer(minLength: 4)
 
-                                trackActionCircleButtons
+                                if controlsShown {
+                                    trackActionCircleButtons
+                                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                                }
                             }
-                            .frame(width: leftWidth)
+                            .frame(width: metaWidth)
 
-                            scrubberContent(fixedWidth: leftWidth)
-                                .frame(width: leftWidth)
+                            if controlsShown {
+                                scrubberContent(fixedWidth: leftWidth, compact: true)
+                                    .frame(width: leftWidth)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
 
-                            playbackControlsContent(compact: true)
-                                .frame(width: leftWidth)
+                                playbackControlsContent(compact: true, onInteract: { revealLandscapeControls() })
+                                    .frame(width: leftWidth)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
 
-                            bottomActionRow
-                                .frame(width: leftWidth)
+                                bottomActionRow(compact: true)
+                                    .frame(width: leftWidth)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            }
                         } else {
                             HStack(alignment: .center, spacing: 10) {
                                 artworkSection(maxSize: miniArt)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(player.currentTrack?.title ?? "Kein Titel")
-                                        .font(.system(size: 16.5, weight: .bold))
+                                        .font(.system(size: 16, weight: .bold))
                                         .foregroundColor(.white)
                                         .lineLimit(1)
 
-                                    artistSubtitleButton(fontSize: 13.5, chevronSize: 10)
+                                    artistSubtitleButton(fontSize: 13, chevronSize: 10)
                                 }
 
                                 Spacer(minLength: 4)
@@ -1278,7 +1347,7 @@ public struct FullscreenPlayerView: View {
                             }
                             .frame(width: leftWidth)
 
-                            scrubberContent(fixedWidth: leftWidth)
+                            scrubberContent(fixedWidth: leftWidth, compact: true)
                                 .frame(width: leftWidth)
 
                             playbackControlsContent(compact: true)
@@ -1287,7 +1356,7 @@ public struct FullscreenPlayerView: View {
                             volumeSliderSection
                                 .frame(width: leftWidth)
 
-                            bottomActionRow
+                            bottomActionRow(compact: true)
                                 .frame(width: leftWidth)
                         }
 
@@ -1295,6 +1364,13 @@ public struct FullscreenPlayerView: View {
                     }
                     .frame(width: leftWidth)
                     .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isLyricsPanel {
+                            revealLandscapeControls(toggleIfVisible: true)
+                        }
+                    }
+                    .animation(.spring(response: 0.46, dampingFraction: 0.87), value: controlsShown)
 
                     VStack(alignment: .leading, spacing: 0) {
                         if activePanel == .lyrics {
@@ -1308,6 +1384,7 @@ public struct FullscreenPlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .padding(.top, topPad)
         .padding(.leading, safeLeading)
         .padding(.trailing, safeTrailing)
         .padding(.bottom, safeBottom)
@@ -1945,11 +2022,12 @@ public struct FullscreenPlayerView: View {
     }
 
     @ViewBuilder
-    private func scrubberContent(fixedWidth: CGFloat?) -> some View {
+    private func scrubberContent(fixedWidth: CGFloat?, compact: Bool = false) -> some View {
         FullscreenScrubberView(
             isScrubbing: $isScrubbing,
             fixedWidth: fixedWidth,
-            serverURL: serverURL
+            serverURL: serverURL,
+            compactLandscape: compact
         )
     }
 
@@ -1958,35 +2036,37 @@ public struct FullscreenPlayerView: View {
         playbackControlsContent(compact: false)
     }
 
-    private func playbackControlsContent(compact: Bool) -> some View {
-        let skipSize: CGFloat = compact ? 23 : 28
-        let playSize: CGFloat = compact ? 34 : 42
+    private func playbackControlsContent(compact: Bool, onInteract: (() -> Void)? = nil) -> some View {
+        let skipSize: CGFloat = compact ? 21 : 28
+        let playSize: CGFloat = compact ? 31 : 42
 
         return HStack(spacing: 0) {
             // 1. Vorheriger Song (|◀◀ mit Apple-Highlight & Federdruck)
             Button(action: {
                 PortPlayerHaptics.triggerLight()
+                onInteract?()
                 player.previous(serverURL: serverURL)
             }) {
                 Image(systemName: "backward.fill")
                     .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 48)
+                    .frame(height: compact ? 38 : 48)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 48 : 56))
+            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 42 : 56))
 
             // 2. Play / Pause Haupt-Button (weicher Symbol-Wechsel + Druckfeedback)
             Button(action: {
                 PortPlayerHaptics.triggerMedium()
+                onInteract?()
                 player.togglePlayPause()
             }) {
                 ZStack {
                     if player.isBuffering {
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            .scaleEffect(compact ? 1.05 : 1.2)
+                            .scaleEffect(compact ? 1.0 : 1.2)
                             .transition(.opacity)
                     } else {
                         playPauseSymbol(size: playSize, isPlaying: player.isPlaying)
@@ -1996,27 +2076,28 @@ public struct FullscreenPlayerView: View {
                 }
                 .animation(.easeOut(duration: 0.16), value: player.isBuffering)
                 .frame(maxWidth: .infinity)
-                .frame(height: 54)
+                .frame(height: compact ? 42 : 54)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 58 : 68))
+            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 48 : 68))
 
             // 3. Nächster Song (▶▶| mit Apple-Highlight & Federdruck)
             Button(action: {
                 PortPlayerHaptics.triggerLight()
+                onInteract?()
                 player.next(serverURL: serverURL)
             }) {
                 Image(systemName: "forward.fill")
                     .font(.system(size: skipSize, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 48)
+                    .frame(height: compact ? 38 : 48)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 48 : 56))
+            .buttonStyle(PortTransportButtonStyle(circleSize: compact ? 42 : 56))
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, compact ? 2 : 4)
+        .padding(.vertical, compact ? 0 : 4)
     }
 
     @ViewBuilder
@@ -2035,10 +2116,16 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Untere Aktionsleiste (Apple Music: Lyrics, AirPlay, Queue)
     public var bottomActionRow: some View {
+        bottomActionRow(compact: false)
+    }
+
+    private func bottomActionRow(compact: Bool) -> some View {
         let isLyricsDisabled = (player.currentTrack?.isLive == true || player.currentTrack?.isDeviceLocal == true)
         let activePanel = resolvedActivePanel
         let isLyricsActive = !isLyricsDisabled && activePanel == .lyrics
         let isQueueActive = activePanel == .queue
+        let btnSide: CGFloat = compact ? 34 : 40
+        let iconSize: CGFloat = compact ? 17 : 19
 
         return HStack(spacing: 0) {
             // 1. Lyrics Toggle (quote.bubble)
@@ -2049,9 +2136,9 @@ public struct FullscreenPlayerView: View {
                 toggleSidePanel(.lyrics)
             }) {
                 Image(systemName: isLyricsActive ? "quote.bubble.fill" : "quote.bubble")
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(.system(size: iconSize, weight: .semibold))
                     .foregroundColor(isLyricsActive ? .white : Color.white.opacity(isLyricsDisabled ? 0.25 : 0.68))
-                    .frame(width: 40, height: 40)
+                    .frame(width: btnSide, height: btnSide)
                     .background(
                         Circle()
                             .fill(Color.white.opacity(isLyricsActive ? 0.22 : 0.0))
@@ -2064,7 +2151,7 @@ public struct FullscreenPlayerView: View {
 
             // 2. Native AirPlay Audio-Picker
             PortAirPlayRouteButton()
-                .frame(width: 40, height: 40)
+                .frame(width: btnSide, height: btnSide)
                 .frame(maxWidth: .infinity)
 
             // 3. Queue Toggle (list.bullet - Apple Music Inline Queue)
@@ -2074,9 +2161,9 @@ public struct FullscreenPlayerView: View {
                 toggleSidePanel(.queue)
             }) {
                 Image(systemName: "list.bullet")
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(.system(size: iconSize, weight: .semibold))
                     .foregroundColor(isQueueActive ? .white : Color.white.opacity(0.68))
-                    .frame(width: 40, height: 40)
+                    .frame(width: btnSide, height: btnSide)
                     .background(
                         Circle()
                             .fill(Color.white.opacity(isQueueActive ? 0.22 : 0.0))
@@ -2087,7 +2174,7 @@ public struct FullscreenPlayerView: View {
             .buttonStyle(PlainButtonStyle())
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+        .padding(.vertical, compact ? 1 : 6)
     }
 
     // MARK: - Lautstärke-Regler mit Lautsprecher-Icon (Apple Music Stil ohne Knopf)
@@ -3061,6 +3148,7 @@ private struct FullscreenScrubberView: View {
     @State private var scrubPosition: Double = 0.0
     let fixedWidth: CGFloat?
     let serverURL: String
+    var compactLandscape: Bool = false
 
     private var activeProgress: Double {
         isScrubbing ? scrubPosition : progress.currentTime
@@ -3110,21 +3198,21 @@ private struct FullscreenScrubberView: View {
             .frame(width: fixedWidth)
             .padding(.vertical, 2)
         } else {
-            VStack(spacing: 8) {
+            VStack(spacing: compactLandscape ? 3 : 8) {
                 if let w = fixedWidth {
                     scrubberBar(width: w)
                 } else {
                     GeometryReader { geo in
                         scrubberBar(width: geo.size.width)
                     }
-                    .frame(height: 24)
+                    .frame(height: compactLandscape ? 16 : 24)
                 }
 
                 ZStack(alignment: .center) {
                     HStack {
                         PortDigitRollText(
                             text: formatPlayerSeconds(activeProgress),
-                            font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                            font: .monospacedDigitSystemFont(ofSize: compactLandscape ? 11 : 12, weight: .medium),
                             color: UIColor.white.withAlphaComponent(0.60),
                             alignment: .left,
                             animated: digitRollEnabled
@@ -3135,40 +3223,42 @@ private struct FullscreenScrubberView: View {
                         let remaining = max(0, player.duration - activeProgress)
                         PortDigitRollText(
                             text: "-" + formatPlayerSeconds(remaining),
-                            font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                            font: .monospacedDigitSystemFont(ofSize: compactLandscape ? 11 : 12, weight: .medium),
                             color: UIColor.white.withAlphaComponent(0.60),
                             alignment: .right,
                             animated: digitRollEnabled
                         )
                     }
 
-                    let qualityTitle: String = {
-                        if let current = player.currentTrack, current.isDeviceLocal {
-                            return "Lokal"
-                        }
-                        if let current = player.currentTrack,
-                           player.isPlayingOffline || offlineManager.isDownloaded(trackId: current.id) {
-                            let offlineQ = offlineManager.resolvedAudioQuality(for: current.id)
-                            return offlineQ == "low" ? "Low" : "High"
-                        }
-                        if sessionManager.isDataSaverActive {
-                            return "Low · Sparmodus"
-                        }
-                        return sessionManager.effectiveAudioQuality == "low" ? "Low" : "High"
-                    }()
-                    Text(qualityTitle)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundColor(Color.white.opacity(0.85))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(Color.white.opacity(0.14))
-                                .overlay(
-                                    Capsule()
-                                        .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
-                                )
-                        )
+                    if !compactLandscape {
+                        let qualityTitle: String = {
+                            if let current = player.currentTrack, current.isDeviceLocal {
+                                return "Lokal"
+                            }
+                            if let current = player.currentTrack,
+                               player.isPlayingOffline || offlineManager.isDownloaded(trackId: current.id) {
+                                let offlineQ = offlineManager.resolvedAudioQuality(for: current.id)
+                                return offlineQ == "low" ? "Low" : "High"
+                            }
+                            if sessionManager.isDataSaverActive {
+                                return "Low · Sparmodus"
+                            }
+                            return sessionManager.effectiveAudioQuality == "low" ? "Low" : "High"
+                        }()
+                        Text(qualityTitle)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(Color.white.opacity(0.85))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule()
+                                    .fill(Color.white.opacity(0.14))
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
+                                    )
+                            )
+                    }
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -3179,7 +3269,9 @@ private struct FullscreenScrubberView: View {
     private func scrubberBar(width: CGFloat) -> some View {
         let maxDur = max(player.duration, 1.0)
         let pct = min(1.0, max(0.0, activeProgress / maxDur))
-        let barHeight: CGFloat = isScrubbing ? 9 : 6
+        let baseH: CGFloat = compactLandscape ? 4.5 : 6
+        let scrubH: CGFloat = compactLandscape ? 7.5 : 9
+        let barHeight: CGFloat = isScrubbing ? scrubH : baseH
 
         return ZStack(alignment: .leading) {
             Capsule()
@@ -3191,7 +3283,7 @@ private struct FullscreenScrubberView: View {
                 .frame(width: max(0, width * CGFloat(pct)), height: barHeight)
         }
         .animation(.easeOut(duration: 0.14), value: isScrubbing)
-        .frame(width: width, height: 24)
+        .frame(width: width, height: compactLandscape ? 16 : 24)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)

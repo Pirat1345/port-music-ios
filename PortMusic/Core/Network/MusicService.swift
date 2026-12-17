@@ -2838,6 +2838,7 @@ public final class MusicService {
             if let postUrl = URL(string: "\(cleanBase)/api/tracks/fetch-lyrics") {
                 var postReq = URLRequest(url: postUrl)
                 postReq.httpMethod = "POST"
+                postReq.timeoutInterval = 12.0
                 postReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 if let t = token, !t.isEmpty {
                     postReq.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
@@ -2890,6 +2891,7 @@ public final class MusicService {
             guard let url = comps?.url, PortNetworkFirewall.shared.allowsOnlineRequests else { return nil }
             var request = URLRequest(url: url)
             request.httpMethod = "GET"
+            request.timeoutInterval = 10.0
             PortOriginSecurity.attachSessionAuthIfSameOrigin(to: &request, token: token, serverURL: cleanBase)
 
             do {
