@@ -1582,7 +1582,11 @@ public final class AudioPlayerManager: ObservableObject {
 
         // Prebuffer/Prefetch leicht verzoegert starten, damit schnelles Doppel-Skippen
         // weder AVURLAssets noch Server-Requests unnoetig stapelt.
-        scheduleDeferredPrebufferAndPrefetch(serverURL: effectiveServerURL, delay: isOfflinePlayback ? 0.25 : 0.85)
+        // Offline sofort vorladen; Online erst nach aktivem/stabilem Start (.readyToPlay / .playing / likelyToKeepUp),
+        // damit Next-Track-Probes nicht mit dem Initial-Stream konkurrieren.
+        if isOfflinePlayback {
+            scheduleDeferredPrebufferAndPrefetch(serverURL: effectiveServerURL, delay: 0.25)
+        }
 
         let mainSyncMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
         let trackTitle = track.title
@@ -2588,6 +2592,12 @@ public final class AudioPlayerManager: ObservableObject {
             self.bufferingGraceWorkItem?.cancel()
             self.bufferingGraceWorkItem = nil
             self.isBuffering = false
+            let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
+            if !PortNetworkFirewall.shared.isDataSaverActive,
+               self.prebufferDebounceWorkItem == nil,
+               !self.engine.hasPreloadedNextItems {
+                self.scheduleDeferredPrebufferAndPrefetch(serverURL: effUrl, delay: 0.35)
+            }
         } else if self.isPlaying {
             self.scheduleBufferingIndicatorIfNeeded(forGeneration: generation)
         }
@@ -2621,8 +2631,15 @@ public final class AudioPlayerManager: ObservableObject {
             self.bufferingGraceWorkItem?.cancel()
             self.bufferingGraceWorkItem = nil
             self.isBuffering = false
+            self.isEngineItemLikelyToKeepUp = true
             self.lastClockSampleSongTime = AudioPlayerProgress.shared.currentTime
             self.lastClockSampleHostTime = ProcessInfo.processInfo.systemUptime
+            let effUrl = self.currentServerURL ?? SessionManager.shared.serverURL ?? ""
+            if !PortNetworkFirewall.shared.isDataSaverActive,
+               self.prebufferDebounceWorkItem == nil,
+               !self.engine.hasPreloadedNextItems {
+                self.scheduleDeferredPrebufferAndPrefetch(serverURL: effUrl, delay: 0.35)
+            }
         case .paused:
             if !self.isPlaying {
                 self.bufferingGraceWorkItem?.cancel()
@@ -2820,6 +2837,13 @@ public final class AudioPlayerManager: ObservableObject {
                 self.prebufferDebounceWorkItem = nil
                 guard let cur = self.currentTrack, cur.id == scheduledTrackId else { return }
                 let offline = self.localPlaybackFileURL(for: cur.id) != nil
+                if !offline {
+                    guard self.isEngineItemActivated,
+                          self.isEngineItemLikelyToKeepUp,
+                          !self.isBuffering else {
+                        return
+                    }
+                }
                 if offline || !PortNetworkFirewall.shared.isDataSaverActive {
                     self.prepareNextTrackPrebufferIfNeeded(serverURL: serverURL, forceForDataSaverWindow: false)
                 }

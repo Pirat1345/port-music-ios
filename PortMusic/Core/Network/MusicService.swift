@@ -185,15 +185,16 @@ private actor MusicServiceReadCoordinator {
         key: String,
         positiveTTL: TimeInterval = 1800.0,
         negativeTTL: TimeInterval = 300.0,
+        forceRefresh: Bool = false,
         loader: @escaping () async -> String?
     ) async -> String? {
-        if let entry = cachedLyrics[key] {
+        if !forceRefresh, let entry = cachedLyrics[key] {
             let ttl = entry.value != nil ? positiveTTL : negativeTTL
             if Date().timeIntervalSince(entry.storedAt) < ttl {
                 return entry.value
             }
         }
-        if let existing = inFlightLyrics[key] {
+        if !forceRefresh, let existing = inFlightLyrics[key] {
             return await existing.task.value
         }
         let opToken = UUID()
@@ -202,7 +203,9 @@ private actor MusicServiceReadCoordinator {
         let res = await task.value
         if inFlightLyrics[key]?.token == opToken {
             inFlightLyrics.removeValue(forKey: key)
-            cachedLyrics[key] = TimedEntry(value: res, storedAt: Date())
+            if !forceRefresh || res != nil {
+                cachedLyrics[key] = TimedEntry(value: res, storedAt: Date())
+            }
         }
         return res
     }
@@ -2822,17 +2825,30 @@ public final class MusicService {
     }
 
     // MARK: - Synchronized Lyrics Retrieval (Feature #18)
-    public func fetchLyrics(trackId: String, title: String, artist: String, album: String? = nil, durationSeconds: Double? = nil, serverURL: String, token: String? = nil) async -> String? {
+    public func fetchLyrics(
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String? = nil,
+        durationSeconds: Double? = nil,
+        forceRefresh: Bool = false,
+        serverURL: String,
+        token: String? = nil
+    ) async -> String? {
         guard !trackId.hasPrefix(Track.deviceLocalPrefix), !serverURL.isEmpty else { return nil }
         let cleanBase = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let cacheKey = "\(cleanBase)|\(trackId.lowercased())|\(title.lowercased())|\(artist.lowercased())"
+        let (currentAlbum, currentDur): (String?, Double?) = await MainActor.run {
+            let tr = AudioPlayerManager.shared.currentTrack
+            let isMatchingActiveTrack = (tr?.id == trackId)
+            let metaDur = durationSeconds ?? (isMatchingActiveTrack && (tr?.durationSeconds ?? 0) > 0 ? tr?.durationSeconds : nil)
+            let playerDur = (isMatchingActiveTrack && AudioPlayerManager.shared.duration > 1.0) ? AudioPlayerManager.shared.duration : nil
+            return (album ?? (isMatchingActiveTrack ? tr?.album : nil), metaDur ?? playerDur)
+        }
+        let durBucket = currentDur.flatMap { $0 > 1.0 ? Int((($0 / 10.0).rounded()) * 10) : nil }
+        let cacheKey = "\(cleanBase)|\(trackId.lowercased())|\(title.lowercased())|\(artist.lowercased())|d:\(durBucket ?? 0)"
 
-        return await readCoordinator.runLyrics(key: cacheKey) { [weak self] in
+        return await readCoordinator.runLyrics(key: cacheKey, forceRefresh: forceRefresh) { [weak self] in
             guard let self else { return nil }
-            let (currentAlbum, currentDur): (String?, Double?) = await MainActor.run {
-                let tr = AudioPlayerManager.shared.currentTrack
-                return (album ?? tr?.album, durationSeconds ?? tr?.durationSeconds)
-            }
 
             // 1. Primärer Weg: POST /api/tracks/fetch-lyrics (wie in der Web-App fetchPortMusicLyrics)
             if let postUrl = URL(string: "\(cleanBase)/api/tracks/fetch-lyrics") {
@@ -2854,6 +2870,9 @@ public final class MusicService {
                 }
                 if let d = currentDur, d > 0 {
                     postBody["duration_seconds"] = d
+                }
+                if forceRefresh {
+                    postBody["forceRefresh"] = true
                 }
                 if trackId.hasPrefix("yt_") {
                     let vid = trackId.replacingOccurrences(of: "yt_", with: "")
@@ -2885,6 +2904,9 @@ public final class MusicService {
             }
             if let d = currentDur, d > 0 {
                 queryItems.append(URLQueryItem(name: "duration", value: String(d)))
+            }
+            if forceRefresh {
+                queryItems.append(URLQueryItem(name: "forceRefresh", value: "true"))
             }
             comps?.queryItems = queryItems
 

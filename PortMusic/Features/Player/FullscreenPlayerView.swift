@@ -882,6 +882,8 @@ public struct FullscreenPlayerView: View {
     @State private var lyricsLines: [LyricLine] = []
     @State private var isLoadingLyrics: Bool = false
     @State private var lyricsSizeScale: CGFloat = 1.0
+    @State private var loadedLyricsTrackId: String? = nil
+    @State private var lyricsPendingDurationTrackId: String? = nil
     @AppStorage("player_animated_covers_enabled") private var animatedCoversEnabled: Bool = true
     @State private var motionCoverInfo: MusicService.AppleMotionCoverInfo? = nil
     @State private var motionCoverTrackId: String? = nil
@@ -1127,6 +1129,17 @@ public struct FullscreenPlayerView: View {
                     }
                 } else {
                     landscapeControlsPulse &+= 1
+                }
+            }
+            .onChange(of: player.duration) { newDur in
+                guard newDur > 1.0,
+                      let currentId = player.currentTrack?.id,
+                      currentId == lyricsPendingDurationTrackId else {
+                    return
+                }
+                lyricsPendingDurationTrackId = nil
+                Task {
+                    await loadTrackExtras(forceRefresh: false)
                 }
             }
         }
@@ -1973,6 +1986,13 @@ public struct FullscreenPlayerView: View {
                 if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal {
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { await loadTrackExtras(forceRefresh: true) }
+                    }) {
+                        Label("Songtext neu laden", systemImage: "arrow.clockwise")
+                    }
+
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         showAddToPlaylistSheet = true
                     }) {
                         Label("Zu Playlist hinzufügen", systemImage: "text.badge.plus")
@@ -2247,6 +2267,21 @@ public struct FullscreenPlayerView: View {
                         .font(.system(size: compact ? 14 : 16, weight: .semibold))
                         .foregroundColor(Color.white.opacity(0.75))
                         .multilineTextAlignment(.center)
+                    if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal, !sessionManager.isOfflineMode {
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await loadTrackExtras(forceRefresh: true) }
+                        }) {
+                            Label("Erneut suchen", systemImage: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(Color.white.opacity(0.85))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.12))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
                 }
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2365,6 +2400,19 @@ public struct FullscreenPlayerView: View {
                         .font(.system(size: 12))
                         .foregroundColor(Color.white.opacity(0.45))
                 }
+
+                if let cur = player.currentTrack, !cur.isLive, !cur.isDeviceLocal, !sessionManager.isOfflineMode {
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { await loadTrackExtras(forceRefresh: true) }
+                    }) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.55))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .disabled(isLoadingLyrics)
+                }
             }
 
             if isLoadingLyrics {
@@ -2394,13 +2442,16 @@ public struct FullscreenPlayerView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private func loadTrackExtras() async {
+    private func loadTrackExtras(forceRefresh: Bool = false) async {
         guard let track = player.currentTrack else { return }
+        let isSameTrack = (self.loadedLyricsTrackId == track.id)
 
         if track.isDeviceLocal {
             await MainActor.run {
                 self.isFavorite = false
                 self.lyricsLines = []
+                self.loadedLyricsTrackId = track.id
+                self.lyricsPendingDurationTrackId = nil
                 self.isLoadingLyrics = false
             }
             return
@@ -2410,11 +2461,16 @@ public struct FullscreenPlayerView: View {
         let localFav = FavoritesManager.shared.isFavorite(trackId: track.id)
         await MainActor.run {
             self.isFavorite = localFav
+            if !isSameTrack {
+                self.loadedLyricsTrackId = track.id
+                self.lyricsPendingDurationTrackId = nil
+                self.lyricsLines = []
+            }
         }
 
         // Lokal gespeicherte Offline-Lyrics off-MainActor ohne Main-Thread-I/O laden
         let lyricsCandidateURLs = OfflineDownloadManager.shared.localLyricsCandidateURLs(for: track.id)
-        let cachedLocalLrc: String? = await Task.detached(priority: .utility) {
+        let cachedLocalLrc: String? = forceRefresh ? nil : await Task.detached(priority: .utility) {
             for url in lyricsCandidateURLs {
                 if let content = try? String(contentsOf: url, encoding: .utf8),
                    !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2431,13 +2487,14 @@ public struct FullscreenPlayerView: View {
             guard !Task.isCancelled, self.player.currentTrack?.id == track.id else { return }
             await MainActor.run {
                 self.lyricsLines = parsedLocal
+                self.lyricsPendingDurationTrackId = nil
                 self.isLoadingLyrics = false
             }
         }
 
         let token = SessionManager.shared.currentToken
         if sessionManager.isOfflineMode {
-            if cachedLocalLrc == nil {
+            if cachedLocalLrc == nil && !isSameTrack {
                 await MainActor.run {
                     self.lyricsLines = []
                     self.isLoadingLyrics = false
@@ -2468,15 +2525,26 @@ public struct FullscreenPlayerView: View {
             return
         }
 
+        let effectiveDuration: Double? = await MainActor.run {
+            let raw = track.durationSeconds > 0 ? track.durationSeconds : (player.duration > 1.0 ? player.duration : 0.0)
+            return raw > 1.0 ? raw : nil
+        }
+
         await MainActor.run {
             self.isLoadingLyrics = true
+            if !forceRefresh && effectiveDuration == nil {
+                self.lyricsPendingDurationTrackId = track.id
+            } else {
+                self.lyricsPendingDurationTrackId = nil
+            }
         }
         async let lyricsTask = MusicService.shared.fetchLyrics(
             trackId: track.id,
             title: track.title,
             artist: track.artist,
             album: track.album,
-            durationSeconds: track.durationSeconds > 0 ? track.durationSeconds : nil,
+            durationSeconds: effectiveDuration,
+            forceRefresh: forceRefresh,
             serverURL: serverURL,
             token: token
         )
@@ -2490,13 +2558,19 @@ public struct FullscreenPlayerView: View {
 
         if let rawLrc {
             let parsed = parseLRC(rawLrc)
-            if !parsed.isEmpty && OfflineDownloadManager.shared.isDownloaded(trackId: track.id) {
-                OfflineDownloadManager.shared.saveLyrics(rawLrc, for: track.id)
+            if !parsed.isEmpty {
+                if OfflineDownloadManager.shared.isDownloaded(trackId: track.id) {
+                    OfflineDownloadManager.shared.saveLyrics(rawLrc, for: track.id)
+                }
+                await MainActor.run {
+                    self.lyricsLines = parsed
+                }
+            } else if !isSameTrack && !forceRefresh {
+                await MainActor.run {
+                    self.lyricsLines = []
+                }
             }
-            await MainActor.run {
-                self.lyricsLines = parsed
-            }
-        } else {
+        } else if !isSameTrack && !forceRefresh {
             await MainActor.run {
                 self.lyricsLines = []
             }
