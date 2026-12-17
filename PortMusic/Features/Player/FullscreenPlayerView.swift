@@ -1393,8 +1393,8 @@ public struct FullscreenPlayerView: View {
         return VStack(spacing: min(16, geo.size.height * 0.022)) {
             Spacer(minLength: 2)
 
-            // Großes Albumcover im 1:1 Apple Music Format
-            artworkSection(maxSize: artworkMax)
+            // Großes Albumcover im 1:1 Apple Music Format (mit 10s Up-Next Vorschau)
+            artworkSection(maxSize: artworkMax, containerWidth: geo.size.width, enableUpNextPreview: true)
 
             // Titel, Interpret & runde Aktionsbuttons (Favorit & Optionen)
             trackInfoSection
@@ -1423,7 +1423,11 @@ public struct FullscreenPlayerView: View {
     }
 
     // MARK: - Album Cover mit Feder-Animation & 1:1 Format (Apple Music Standard)
-    private func artworkSection(maxSize: CGFloat) -> some View {
+    private func artworkSection(
+        maxSize: CGFloat,
+        containerWidth: CGFloat? = nil,
+        enableUpNextPreview: Bool = false
+    ) -> some View {
         let isLarge = maxSize > 100
         let cornerRadius: CGFloat = isLarge ? 14 : 8
         let trackKey = player.currentTrack?.id ?? "none"
@@ -1438,50 +1442,70 @@ public struct FullscreenPlayerView: View {
                 : nil
             let activeMotion = (motionCoverTrackId == trackKey) ? motionCoverInfo : nil
 
+            let primaryCover = PortAppleMusicArtworkView(
+                image: player.nowPlayingArtwork,
+                coverURL: fallbackURL,
+                motionCoverURL: activeMotion?.url,
+                motionFallbackURL: activeMotion?.fallbackURL,
+                animatedCoversEnabled: animatedCoversEnabled && player.currentTrack?.isLive != true,
+                trackKey: trackKey,
+                transitionDirection: player.lastTransitionDirection,
+                isPlaying: player.isPlaying,
+                cornerRadius: cornerRadius
+            )
+            .frame(width: maxSize, height: maxSize)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { val in
+                        if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
+                            var tx = Transaction()
+                            tx.animation = nil
+                            withTransaction(tx) {
+                                artworkDragOffset = val.translation.width
+                            }
+                        }
+                    }
+                    .onEnded { val in
+                        if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
+                            let dx = val.translation.width
+                            let velocityX = val.predictedEndTranslation.width - val.translation.width
+                            if dx < -45 || velocityX < -60 {
+                                PortPlayerHaptics.triggerMedium()
+                                player.next(serverURL: serverURL)
+                            } else if dx > 45 || velocityX > 60 {
+                                PortPlayerHaptics.triggerMedium()
+                                player.previous(serverURL: serverURL)
+                            }
+                        }
+                        if artworkDragOffset != 0 {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                artworkDragOffset = 0
+                            }
+                        }
+                    }
+            )
+
+            if enableUpNextPreview {
+                return AnyView(
+                    PortUpNextBigCoverSection(
+                        maxSize: maxSize,
+                        containerWidth: containerWidth ?? maxSize,
+                        cornerRadius: cornerRadius,
+                        trackKey: trackKey,
+                        serverURL: serverURL,
+                        artworkDragOffset: artworkDragOffset,
+                        onSelectNext: {
+                            PortPlayerHaptics.triggerMedium()
+                            player.next(serverURL: serverURL)
+                        },
+                        primaryCover: primaryCover
+                    )
+                )
+            }
+
             return AnyView(
-                PortAppleMusicArtworkView(
-                    image: player.nowPlayingArtwork,
-                    coverURL: fallbackURL,
-                    motionCoverURL: activeMotion?.url,
-                    motionFallbackURL: activeMotion?.fallbackURL,
-                    animatedCoversEnabled: animatedCoversEnabled && player.currentTrack?.isLive != true,
-                    trackKey: trackKey,
-                    transitionDirection: player.lastTransitionDirection,
-                    isPlaying: player.isPlaying,
-                    cornerRadius: cornerRadius
-                )
-                .frame(width: maxSize, height: maxSize)
-                .offset(x: artworkDragOffset)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12)
-                        .onChanged { val in
-                            if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
-                                var tx = Transaction()
-                                tx.animation = nil
-                                withTransaction(tx) {
-                                    artworkDragOffset = val.translation.width
-                                }
-                            }
-                        }
-                        .onEnded { val in
-                            if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
-                                let dx = val.translation.width
-                                let velocityX = val.predictedEndTranslation.width - val.translation.width
-                                if dx < -45 || velocityX < -60 {
-                                    PortPlayerHaptics.triggerMedium()
-                                    player.next(serverURL: serverURL)
-                                } else if dx > 45 || velocityX > 60 {
-                                    PortPlayerHaptics.triggerMedium()
-                                    player.previous(serverURL: serverURL)
-                                }
-                            }
-                            if artworkDragOffset != 0 {
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                                    artworkDragOffset = 0
-                                }
-                            }
-                        }
-                )
+                primaryCover
+                    .offset(x: artworkDragOffset)
             )
         }
 
@@ -2413,6 +2437,155 @@ private struct DraggablePlayerSheet<Content: View>: View {
             isDismissing = false
             axisLock = .undecided
             anchorOffsetY = 0.0
+        }
+    }
+}
+
+// MARK: - 10s Up-Next Big Cover Vorschau (Chroma-Stil, isoliert für Progress-Ticks)
+private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
+    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var progress = AudioPlayerProgress.shared
+    @AppStorage("player_upnext_cover_preview_enabled") private var upNextCoverPreviewEnabled: Bool = true
+
+    let maxSize: CGFloat
+    let containerWidth: CGFloat
+    let cornerRadius: CGFloat
+    let trackKey: String
+    let serverURL: String
+    let artworkDragOffset: CGFloat
+    let onSelectNext: () -> Void
+    let primaryCover: PrimaryCover
+
+    @State private var isPreviewActive: Bool = false
+
+    private var upcomingTrack: Track? {
+        player.upcomingPreviewTrack
+    }
+
+    private func computeShouldShowPreview(currentTime: Double) -> Bool {
+        guard upNextCoverPreviewEnabled,
+              !UIAccessibility.isReduceMotionEnabled,
+              player.currentTrack?.isLive != true,
+              player.duration >= 18.0,
+              upcomingTrack != nil else {
+            return false
+        }
+        let remaining = max(0.0, player.duration - currentTime)
+        if isPreviewActive {
+            // Kleiner Hysterese-Puffer (0.8s) verhindert Flackern um die 10s-Marke
+            return remaining <= 10.8 && remaining > 0.05
+        }
+        return remaining <= 10.0 && remaining > 0.15
+    }
+
+    var body: some View {
+        let nextTrack = upcomingTrack
+        let active = isPreviewActive && nextTrack != nil
+
+        ZStack {
+            primaryCover
+                .scaleEffect(active ? 0.68 : 1.0)
+                .offset(x: (active ? -maxSize * 0.21 : 0.0) + artworkDragOffset * (active ? 0.65 : 1.0))
+                .zIndex(1)
+
+            if let nextTrack {
+                let nextCoverURL = resolveTrackCoverURL(nextTrack, serverURL: serverURL)
+                let incomingCardSize = maxSize * 0.58
+                let restOffsetX = maxSize * 0.30
+                let hiddenOffsetX = max(containerWidth * 0.58, maxSize * 0.92)
+
+                Button(action: onSelectNext) {
+                    ZStack(alignment: .bottomLeading) {
+                        PortCachedAsyncImage(url: nextCoverURL) { image in
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: incomingCardSize, height: incomingCardSize)
+                                .clipped()
+                        } placeholder: {
+                            ZStack {
+                                Color(white: 0.12)
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 28))
+                                    .foregroundColor(.white.opacity(0.35))
+                            }
+                            .frame(width: incomingCardSize, height: incomingCardSize)
+                        }
+
+                        LinearGradient(
+                            gradient: Gradient(colors: [
+                                Color.black.opacity(0.0),
+                                Color.black.opacity(0.35),
+                                Color.black.opacity(0.84)
+                            ]),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: incomingCardSize * 0.56)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("ALS NÄCHSTES")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .tracking(1.1)
+                                .foregroundColor(.white.opacity(0.75))
+
+                            Text(nextTrack.title)
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+
+                            Text(nextTrack.artist)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(.white.opacity(0.78))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.bottom, 10)
+                    }
+                    .frame(width: incomingCardSize, height: incomingCardSize)
+                    .clipShape(RoundedRectangle(cornerRadius: max(10, cornerRadius * 0.86), style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: max(10, cornerRadius * 0.86), style: .continuous)
+                            .stroke(Color.white.opacity(0.22), lineWidth: 0.9)
+                    )
+                    .shadow(color: Color.black.opacity(0.55), radius: 20, x: -4, y: 12)
+                }
+                .buttonStyle(PlainButtonStyle())
+                .scaleEffect(active ? 1.0 : 0.84)
+                .offset(x: (active ? restOffsetX : hiddenOffsetX) + artworkDragOffset * 0.35)
+                .opacity(active ? 1.0 : 0.0)
+                .allowsHitTesting(active)
+                .accessibilityLabel("Nächster Song: \(nextTrack.title) von \(nextTrack.artist)")
+                .zIndex(2)
+            }
+        }
+        .frame(width: containerWidth, height: maxSize)
+        .onAppear {
+            isPreviewActive = computeShouldShowPreview(currentTime: progress.currentTime)
+        }
+        .onChange(of: progress.currentTime) { newTime in
+            let nextState = computeShouldShowPreview(currentTime: newTime)
+            if nextState != isPreviewActive {
+                withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
+                    isPreviewActive = nextState
+                }
+            }
+        }
+        .onChange(of: trackKey) { _ in
+            let nextState = computeShouldShowPreview(currentTime: progress.currentTime)
+            if nextState != isPreviewActive {
+                withAnimation(.spring(response: 0.40, dampingFraction: 0.88)) {
+                    isPreviewActive = nextState
+                }
+            }
+        }
+        .onChange(of: upNextCoverPreviewEnabled) { _ in
+            let nextState = computeShouldShowPreview(currentTime: progress.currentTime)
+            if nextState != isPreviewActive {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    isPreviewActive = nextState
+                }
+            }
         }
     }
 }

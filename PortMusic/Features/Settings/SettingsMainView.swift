@@ -290,7 +290,7 @@ public struct SettingsMainView: View {
                 // 4. Darstellung & Bedienung
                 let showNavbar = matches("navigationsleiste", "tabs", "leiste", "darstellung")
                 let showPlayerLayout = matches("player", "layout", "cover")
-                let showAnimations = matches("animation", "animationen", "zahlen", "zeitstrahl", "roll", "effekt", "bewegung", "darstellung")
+                let showAnimations = matches("animation", "animationen", "zahlen", "zeitstrahl", "roll", "effekt", "bewegung", "darstellung", "cover", "vorschau", "nächster")
                 let showLanguage = matches("sprache", "deutsch", "english")
                 let showToggles = matches("haptik", "vibration", "display", "bildschirm", "aktiv")
 

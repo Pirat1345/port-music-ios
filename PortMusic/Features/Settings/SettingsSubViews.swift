@@ -531,6 +531,7 @@ public struct SettingsPlayerLayoutView: View {
 public struct SettingsAnimationsView: View {
     @AppStorage("player_digit_roll_enabled") private var digitRollEnabled: Bool = true
     @AppStorage("player_animated_covers_enabled") private var animatedCoversEnabled: Bool = true
+    @AppStorage("player_upnext_cover_preview_enabled") private var upNextCoverPreviewEnabled: Bool = true
 
     public init() {}
 
@@ -547,9 +548,12 @@ public struct SettingsAnimationsView: View {
 
             Section(
                 header: Text("Cover & Artwork"),
-                footer: Text("Spielt im Vollbild-Player offizielle Apple-Music-Motion-Cover lautlos im Endlos-Loop ab.")
+                footer: Text("Spielt im Vollbild-Player offizielle Apple-Music-Motion-Cover lautlos im Endlos-Loop ab. Bei aktiver 10s-Vorschau verkleinert sich das aktuelle Cover kurz vor Titelende und das Cover des nächsten Songs fährt von rechts herein.")
             ) {
                 Toggle("Animierte Cover (Cover-Fokus)", isOn: $animatedCoversEnabled)
+                    .tint(Color(hex: "#30d158"))
+
+                Toggle("Nächster-Song-Vorschau (10s)", isOn: $upNextCoverPreviewEnabled)
                     .tint(Color(hex: "#30d158"))
             }
             .listRowBackground(Color(white: 0.11))

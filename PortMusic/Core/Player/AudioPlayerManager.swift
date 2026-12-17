@@ -2811,6 +2811,55 @@ public final class AudioPlayerManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    /// Nächster regulärer Titel in der Warteschlange für visuelle Vorschauen (z. B. 10s-Cover-Übergang im Vollbild-Player).
+    public var upcomingPreviewTrack: Track? {
+        guard !JamManager.shared.isInJam,
+              !isShuffle,
+              currentTrack?.isLive != true,
+              !queue.isEmpty else {
+            return nil
+        }
+
+        let isOfflineRestricted = SessionManager.shared.isOfflineMode || !SessionManager.shared.allowsOnlineRequests
+
+        if isOfflineRestricted {
+            if queueIndex + 1 < queue.count {
+                for idx in (queueIndex + 1)..<queue.count {
+                    let candidate = queue[idx]
+                    if candidate.id != currentTrack?.id,
+                       !candidate.isLive,
+                       localPlaybackFileURL(for: candidate.id) != nil {
+                        return candidate
+                    }
+                }
+            }
+            if isRepeat && queue.count > 1 {
+                for idx in 0..<min(queueIndex, queue.count) {
+                    let candidate = queue[idx]
+                    if candidate.id != currentTrack?.id,
+                       !candidate.isLive,
+                       localPlaybackFileURL(for: candidate.id) != nil {
+                        return candidate
+                    }
+                }
+            }
+            return nil
+        }
+
+        let nextIdx: Int
+        if queueIndex + 1 < queue.count {
+            nextIdx = queueIndex + 1
+        } else if isRepeat && queue.count > 1 {
+            nextIdx = 0
+        } else {
+            return nil
+        }
+
+        let nextTrack = queue[nextIdx]
+        guard !nextTrack.isLive, nextTrack.id != currentTrack?.id else { return nil }
+        return nextTrack
+    }
+
     private func prepareNextTrackPrebufferIfNeeded(serverURL: String, forceForDataSaverWindow: Bool) {
         guard !JamManager.shared.isInJam, !isShuffle, !queue.isEmpty else { return }
 
