@@ -1554,15 +1554,175 @@ public struct DiscoveryPlaylistResponse: Codable {
 }
 
 // MARK: - Synchronized Lyrics Model (Feature #18)
+public struct LyricWord: Identifiable, Equatable, Hashable {
+    public let id: Int
+    public let text: String
+    public let start: Double
+    public let end: Double
+    public let joined: Bool
+
+    public init(id: Int, text: String, start: Double, end: Double, joined: Bool = false) {
+        self.id = id
+        self.text = text
+        self.start = start
+        self.end = end
+        self.joined = joined
+    }
+}
+
 public struct LyricLine: Identifiable, Equatable, Hashable {
     public let id: String
     public let time: Double
+    public let endTime: Double?
     public let text: String
+    public let words: [LyricWord]
+    public let isBackground: Bool
+    public let isTimed: Bool
 
-    public init(id: String = UUID().uuidString, time: Double, text: String) {
+    public init(
+        id: String = UUID().uuidString,
+        time: Double,
+        endTime: Double? = nil,
+        text: String,
+        words: [LyricWord] = [],
+        isBackground: Bool = false,
+        isTimed: Bool = true
+    ) {
         self.id = id
         self.time = time
+        self.endTime = endTime
         self.text = text
+        self.words = words
+        self.isBackground = isBackground
+        self.isTimed = isTimed
+    }
+}
+
+private func parseLyricTimestampFraction(_ str: Substring) -> Double {
+    let digits = String(str)
+    guard !digits.isEmpty, let val = Double("0." + digits) else { return 0.0 }
+    return val
+}
+
+private func parseELRCWords(rawAfterTag: String, fallbackStart: Double?) -> (cleanText: String, words: [LyricWord]) {
+    let wordPattern = "<(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?>"
+    guard let wordRegex = try? NSRegularExpression(pattern: wordPattern) else {
+        let cleaned = rawAfterTag.replacingOccurrences(of: "\\s+([,\\.?\\!;:\\)\\]\\}%])", with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return (cleaned, [])
+    }
+
+    let ns = rawAfterTag as NSString
+    let fullRange = NSRange(location: 0, length: ns.length)
+    let matches = wordRegex.matches(in: rawAfterTag, options: [], range: fullRange)
+    if matches.isEmpty {
+        let cleaned = rawAfterTag.replacingOccurrences(of: "\\s+([,\\.?\\!;:\\)\\]\\}%])", with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return (cleaned, [])
+    }
+
+    struct RawWordToken {
+        var text: String
+        var start: Double
+        var end: Double
+        var joined: Bool = false
+    }
+
+    func matchSeconds(_ m: NSTextCheckingResult) -> Double {
+        let minVal = Double(ns.substring(with: m.range(at: 1))) ?? 0
+        let secVal = Double(ns.substring(with: m.range(at: 2))) ?? 0
+        var frac = 0.0
+        let fracRange = m.range(at: 3)
+        if fracRange.location != NSNotFound {
+            frac = parseLyricTimestampFraction(Substring(ns.substring(with: fracRange)))
+        }
+        return minVal * 60.0 + secVal + frac
+    }
+
+    var tokens: [RawWordToken] = []
+    for i in 0..<matches.count {
+        let m = matches[i]
+        let nextM = (i + 1 < matches.count) ? matches[i + 1] : nil
+        let start = matchSeconds(m)
+        let contentStart = m.range.location + m.range.length
+        let contentEnd = nextM?.range.location ?? ns.length
+        let sliceRange = NSRange(location: contentStart, length: max(0, contentEnd - contentStart))
+        let wordText = ns.substring(with: sliceRange)
+        let nextStart = nextM.map { matchSeconds($0) } ?? (start + 0.35)
+
+        if !wordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            tokens.append(RawWordToken(text: wordText, start: start, end: max(start + 0.05, nextStart)))
+        } else if !tokens.isEmpty {
+            tokens[tokens.count - 1].end = max(tokens[tokens.count - 1].start + 0.05, start)
+        }
+    }
+
+    if let firstStart = tokens.first?.start, let lineStart = fallbackStart, lineStart > 5.0, firstStart < 1.0 {
+        let offset = lineStart - firstStart
+        for i in tokens.indices {
+            tokens[i].start += offset
+            tokens[i].end += offset
+        }
+    }
+
+    if tokens.count > 1 {
+        let punctRegex = try? NSRegularExpression(pattern: "^[,\\.\\?!;:\\)\\]\\}%]")
+        for i in 0..<(tokens.count - 1) {
+            let nextTrimmed = tokens[i + 1].text.trimmingCharacters(in: .whitespaces)
+            let nextIsPunct: Bool = {
+                guard let punctRegex else { return false }
+                let r = NSRange(location: 0, length: (nextTrimmed as NSString).length)
+                return punctRegex.firstMatch(in: nextTrimmed, options: [], range: r) != nil
+            }()
+            if nextIsPunct {
+                tokens[i].text = tokens[i].text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+            } else {
+                let endsWithSpace = tokens[i].text.hasSuffix(" ") || tokens[i].text.hasSuffix("\t")
+                let nextStartsWithSpace = tokens[i + 1].text.hasPrefix(" ") || tokens[i + 1].text.hasPrefix("\t")
+                if !endsWithSpace && !nextStartsWithSpace {
+                    tokens[i].joined = true
+                }
+            }
+        }
+    }
+
+    let builtWords = tokens.enumerated().map { idx, tok in
+        LyricWord(
+            id: idx,
+            text: tok.text.trimmingCharacters(in: .whitespaces),
+            start: tok.start,
+            end: tok.end,
+            joined: tok.joined
+        )
+    }.filter { !$0.text.isEmpty }
+
+    let strippedTags = wordRegex.stringByReplacingMatches(in: rawAfterTag, options: [], range: fullRange, withTemplate: "")
+    let cleanText = strippedTags
+        .replacingOccurrences(of: "\\s+([,\\.?\\!;:\\)\\]\\}%])", with: "$1", options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+
+    return (cleanText, builtWords)
+}
+
+private func populateMissingEndTimes(_ lines: [LyricLine]) -> [LyricLine] {
+    guard !lines.isEmpty else { return [] }
+    let sorted = lines.sorted { $0.time < $1.time }
+    return sorted.enumerated().map { idx, line in
+        if let explicitEnd = line.endTime, explicitEnd > line.time {
+            return line
+        }
+        let nextTime = (idx + 1 < sorted.count) ? sorted[idx + 1].time : nil
+        let wordEnd = line.words.last.map { max(line.time + 0.3, $0.end) }
+        let resolvedEnd = wordEnd ?? nextTime ?? (line.time + 4.5)
+        return LyricLine(
+            id: line.id,
+            time: line.time,
+            endTime: max(line.time + 0.25, resolvedEnd),
+            text: line.text,
+            words: line.words,
+            isBackground: line.isBackground,
+            isTimed: line.isTimed
+        )
     }
 }
 
@@ -1575,7 +1735,13 @@ public func parseLRC(_ lrc: String) -> [LyricLine] {
           lowerInput != "undefined",
           lowerInput != "(null)",
           trimmedInput != "{}",
-          trimmedInput != "[]" else {
+          trimmedInput != "[]",
+          lowerInput != "keine lyrics vorhanden",
+          lowerInput != "keine lyrics",
+          lowerInput != "no lyrics available",
+          lowerInput != "no lyrics",
+          lowerInput != "instrumental",
+          lowerInput != "[00:00.00] keine lyrics vorhanden" else {
         return []
     }
 
@@ -1588,12 +1754,29 @@ public func parseLRC(_ lrc: String) -> [LyricLine] {
             for line in rawLines {
                 let text = (line["text"] as? String ?? "").trimmingCharacters(in: .whitespaces)
                 let start = line["start"] as? Double ?? 0.0
+                let end = line["end"] as? Double
+                var parsedWords: [LyricWord] = []
+                if let rawWords = line["words"] as? [[String: Any]] {
+                    for (idx, w) in rawWords.enumerated() {
+                        let wText = (w["text"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                        let wStart = w["start"] as? Double ?? start
+                        let wEnd = w["end"] as? Double ?? (wStart + 0.3)
+                        let joined = w["joined"] as? Bool ?? false
+                        if !wText.isEmpty {
+                            parsedWords.append(LyricWord(id: idx, text: wText, start: wStart, end: max(wStart + 0.05, wEnd), joined: joined))
+                        }
+                    }
+                }
                 if !text.isEmpty {
-                    parsed.append(LyricLine(time: start, text: text))
+                    let isBg = (text.hasPrefix("(") && text.hasSuffix(")")) || text.hasPrefix("[bg]")
+                    let cleanText = text.hasPrefix("[bg]")
+                        ? String(text.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                        : text
+                    parsed.append(LyricLine(time: start, endTime: end, text: cleanText, words: parsedWords, isBackground: isBg, isTimed: true))
                 }
             }
             if !parsed.isEmpty {
-                return parsed.sorted { $0.time < $1.time }
+                return populateMissingEndTimes(parsed)
             }
         }
         if let innerLrc = json["lyrics"] as? String {
@@ -1604,49 +1787,84 @@ public func parseLRC(_ lrc: String) -> [LyricLine] {
 
     var lines: [LyricLine] = []
     let rawLines = trimmedInput.components(separatedBy: .newlines)
-    let pattern = "\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\](.*)"
-    let regex = try? NSRegularExpression(pattern: pattern)
+    let lineTagPattern = "\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]"
+    let lineTagRegex = try? NSRegularExpression(pattern: lineTagPattern)
 
-    for line in rawLines {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+    for rawLine in rawLines {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { continue }
-        let range = NSRange(location: 0, length: trimmed.utf16.count)
-        if let regex = regex, let match = regex.firstMatch(in: trimmed, options: [], range: range) {
-            if let minRange = Range(match.range(at: 1), in: trimmed),
-               let secRange = Range(match.range(at: 2), in: trimmed),
-               let textRange = Range(match.range(at: 4), in: trimmed) {
-                let min = Double(trimmed[minRange]) ?? 0
-                let sec = Double(trimmed[secRange]) ?? 0
+        guard let lineTagRegex else { continue }
+        let ns = trimmed as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        let tagMatches = lineTagRegex.matches(in: trimmed, options: [], range: range)
+
+        var afterTag = lineTagRegex.stringByReplacingMatches(in: trimmed, options: [], range: range, withTemplate: "")
+            .trimmingCharacters(in: .whitespaces)
+        afterTag = afterTag.replacingOccurrences(of: "^[*•\\-]\\s+", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+
+        if !tagMatches.isEmpty {
+            for m in tagMatches {
+                let minVal = Double(ns.substring(with: m.range(at: 1))) ?? 0
+                let secVal = Double(ns.substring(with: m.range(at: 2))) ?? 0
                 var frac = 0.0
-                if match.range(at: 3).location != NSNotFound,
-                   let fracRange = Range(match.range(at: 3), in: trimmed) {
-                    let fracStr = "0." + trimmed[fracRange]
-                    frac = Double(fracStr) ?? 0
+                if m.range(at: 3).location != NSNotFound {
+                    frac = parseLyricTimestampFraction(Substring(ns.substring(with: m.range(at: 3))))
                 }
-                let totalSec = min * 60 + sec + frac
-                var text = String(trimmed[textRange]).trimmingCharacters(in: .whitespaces)
-                // Wort-Tags <mm:ss.xx> aus Text entfernen
-                text = text.replacingOccurrences(of: "<\\d{1,2}:\\d{2}(?:\\.\\d{1,3})?>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty {
-                    lines.append(LyricLine(time: totalSec, text: text))
+                let totalSec = minVal * 60.0 + secVal + frac
+                let (cleanRaw, words) = parseELRCWords(rawAfterTag: afterTag, fallbackStart: totalSec)
+                let isBg = (cleanRaw.hasPrefix("(") && cleanRaw.hasSuffix(")")) || cleanRaw.hasPrefix("[bg]")
+                let cleanText = cleanRaw.hasPrefix("[bg]")
+                    ? String(cleanRaw.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                    : cleanRaw
+                if !cleanText.isEmpty {
+                    lines.append(
+                        LyricLine(
+                            id: "\(lines.count)_\(Int((totalSec * 1000).rounded()))",
+                            time: totalSec,
+                            endTime: words.last.map { max(totalSec + 0.25, $0.end) },
+                            text: cleanText,
+                            words: words,
+                            isBackground: isBg,
+                            isTimed: true
+                        )
+                    )
                 }
             }
         }
+    }
+
+    if !lines.isEmpty {
+        return populateMissingEndTimes(lines)
     }
 
     // 2. Falls keine LRC-Zeitstempel vorhanden waren, aber Textzeilen existieren (reiner Text-Songtext)
-    if lines.isEmpty {
-        var lineTime = 0.0
-        for line in rawLines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty && !trimmed.hasPrefix("[ti:") && !trimmed.hasPrefix("[ar:") && !trimmed.hasPrefix("[al:") {
-                lines.append(LyricLine(time: lineTime, text: trimmed))
-                lineTime += 4.0 // Standard-Intervall für Textzeilen
+    var plainLines: [LyricLine] = []
+    var lineTime = 0.0
+    for rawLine in rawLines {
+        var trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        trimmed = trimmed.replacingOccurrences(of: "^[*•\\-]\\s+", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty && !trimmed.hasPrefix("[ti:") && !trimmed.hasPrefix("[ar:") && !trimmed.hasPrefix("[al:") && !trimmed.hasPrefix("[by:") {
+            let (cleanText, _) = parseELRCWords(rawAfterTag: trimmed, fallbackStart: nil)
+            if !cleanText.isEmpty {
+                plainLines.append(
+                    LyricLine(
+                        id: "plain_\(plainLines.count)",
+                        time: lineTime,
+                        endTime: nil,
+                        text: cleanText,
+                        words: [],
+                        isBackground: false,
+                        isTimed: false
+                    )
+                )
+                lineTime += 4.0
             }
         }
     }
 
-    return lines.sorted { $0.time < $1.time }
+    return plainLines
 }
 
 // MARK: - Library & Radio Models (Web Library Parity)

@@ -1218,44 +1218,78 @@ public struct FullscreenPlayerView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
-                let columnGap = min(24, availWidth * 0.032)
-                let leftWidth = min(max(255, availWidth * 0.41), 350)
+                let isLyricsPanel = (activePanel == .lyrics)
+                let columnGap = min(28, availWidth * (isLyricsPanel ? 0.042 : 0.032))
+                let leftWidth = isLyricsPanel
+                    ? min(max(228, availWidth * 0.36), 308)
+                    : min(max(255, availWidth * 0.41), 350)
                 let miniArt = min(max(58, availHeight * 0.22), 82)
-                let stackSpacing: CGFloat = availHeight < 340 ? 6 : 9
+                let heroLyricsCover = min(max(78, availHeight - 176), leftWidth * 0.78, 162)
+                let stackSpacing: CGFloat = availHeight < 340 ? (isLyricsPanel ? 5 : 6) : 8
 
-                HStack(alignment: .top, spacing: columnGap) {
+                HStack(alignment: .center, spacing: columnGap) {
                     VStack(spacing: stackSpacing) {
                         Spacer(minLength: 0)
 
-                        HStack(alignment: .center, spacing: 10) {
-                            artworkSection(maxSize: miniArt)
+                        if isLyricsPanel {
+                            artworkSection(maxSize: heroLyricsCover)
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(player.currentTrack?.title ?? "Kein Titel")
-                                    .font(.system(size: 16.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
+                            HStack(alignment: .center, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(player.currentTrack?.title ?? "Kein Titel")
+                                        .font(.system(size: 15.5, weight: .bold))
+                                        .tracking(-0.25)
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
 
-                                artistSubtitleButton(fontSize: 13.5, chevronSize: 10)
+                                    artistSubtitleButton(fontSize: 13, chevronSize: 9.5)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                trackActionCircleButtons
                             }
+                            .frame(width: leftWidth)
 
-                            Spacer(minLength: 4)
+                            scrubberContent(fixedWidth: leftWidth)
+                                .frame(width: leftWidth)
 
-                            trackActionCircleButtons
+                            playbackControlsContent(compact: true)
+                                .frame(width: leftWidth)
+
+                            bottomActionRow
+                                .frame(width: leftWidth)
+                        } else {
+                            HStack(alignment: .center, spacing: 10) {
+                                artworkSection(maxSize: miniArt)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(player.currentTrack?.title ?? "Kein Titel")
+                                        .font(.system(size: 16.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+
+                                    artistSubtitleButton(fontSize: 13.5, chevronSize: 10)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                trackActionCircleButtons
+                            }
+                            .frame(width: leftWidth)
+
+                            scrubberContent(fixedWidth: leftWidth)
+                                .frame(width: leftWidth)
+
+                            playbackControlsContent(compact: true)
+                                .frame(width: leftWidth)
+
+                            volumeSliderSection
+                                .frame(width: leftWidth)
+
+                            bottomActionRow
+                                .frame(width: leftWidth)
                         }
-                        .frame(width: leftWidth)
-
-                        scrubberContent(fixedWidth: leftWidth)
-                            .frame(width: leftWidth)
-
-                        playbackControlsContent(compact: true)
-                            .frame(width: leftWidth)
-
-                        volumeSliderSection
-                            .frame(width: leftWidth)
-
-                        bottomActionRow
-                            .frame(width: leftWidth)
 
                         Spacer(minLength: 0)
                     }
@@ -1264,7 +1298,7 @@ public struct FullscreenPlayerView: View {
 
                     VStack(alignment: .leading, spacing: 0) {
                         if activePanel == .lyrics {
-                            tabletLyricsColumn(compact: true)
+                            tabletLyricsColumn(compact: true, isTablet: false)
                         } else if activePanel == .queue {
                             tabletQueueColumn(compact: true)
                         }
@@ -1314,7 +1348,7 @@ public struct FullscreenPlayerView: View {
             // RECHTE SPALTE: Synchronisierte Karaoke Lyrics oder Warteschlange
             VStack(alignment: .leading, spacing: 0) {
                 if activePanel == .lyrics {
-                    tabletLyricsColumn
+                    tabletLyricsColumn(compact: false, isTablet: true)
                 } else if activePanel == .queue {
                     tabletQueueColumn
                 }
@@ -1329,41 +1363,34 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - PHONE PORTRAIT LYRICS MODUS (Synchronisierter Songtext über den gesamten Bildschirm)
     private func phoneLyricsLayout(geo: GeometryProxy) -> some View {
-        let contentWidth = min(geo.size.width - 56, 420)
+        let contentWidth = min(geo.size.width - 52, 420)
+        let lyricsWidth = min(geo.size.width - 28, 456)
 
-        return VStack(spacing: 12) {
-            // Kompakte Kopfzeile mit Mini-Cover, Song-Info und Schließen-Button
+        return VStack(spacing: 10) {
+            // Kompakte Kopfzeile mit Mini-Cover, Song-Info, Künstler-Link & Favorit/Menü
             HStack(spacing: 12) {
                 artworkSection(maxSize: 52)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(player.currentTrack?.title ?? "Kein Titel")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 16.5, weight: .bold))
+                        .tracking(-0.25)
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    Text(player.currentTrack?.artist ?? "Unbekannter Interpret")
-                        .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.65))
-                        .lineLimit(1)
+
+                    artistSubtitleButton(fontSize: 13.5, chevronSize: 10)
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
 
-                Button(action: {
-                    toggleSidePanel(.lyrics)
-                }) {
-                    Image(systemName: "quote.bubble.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 44, height: 44)
-                }
+                trackActionCircleButtons
             }
             .frame(width: contentWidth)
             .padding(.top, 4)
 
-            // Synchronisierter Karaoke-Songtext mit dynamischem Auto-Scroll
-            tabletLyricsColumn
-                .frame(width: contentWidth)
+            // Synchronisierter Apple-Music-Songtext mit Blur, Hervorstehen & Auto-Scroll
+            tabletLyricsColumn(compact: false, isTablet: false)
+                .frame(width: lyricsWidth)
 
             // Scrubber, Transport-Leiste & Aktionen unten
             VStack(spacing: 8) {
@@ -2110,10 +2137,10 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Tablet / Landscape Rechte Spalte: Synchronisierte Karaoke Lyrics
     private var tabletLyricsColumn: some View {
-        tabletLyricsColumn(compact: false)
+        tabletLyricsColumn(compact: false, isTablet: false)
     }
 
-    private func tabletLyricsColumn(compact: Bool) -> some View {
+    private func tabletLyricsColumn(compact: Bool, isTablet: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 14) {
             if isLoadingLyrics {
                 VStack(spacing: 12) {
@@ -2137,11 +2164,11 @@ public struct FullscreenPlayerView: View {
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                FullscreenSyncedLyricsScrollView(
+                PortAppleMusicLyricsView(
                     lyricsLines: lyricsLines,
-                    lyricsSizeScale: compact ? (lyricsSizeScale * 0.78) : lyricsSizeScale,
-                    lineSpacing: compact ? 13 : 20,
-                    verticalPadding: compact ? 42 : 80,
+                    lyricsSizeScale: lyricsSizeScale,
+                    compact: compact,
+                    isTablet: isTablet,
                     onSeek: { player.seek(to: $0) }
                 )
             }
@@ -2464,10 +2491,10 @@ private func formatPlayerSeconds(_ seconds: Double) -> String {
 }
 
 private func activeLyricLineId(in lines: [LyricLine], at time: Double) -> String? {
-    guard !lines.isEmpty, let first = lines.first, time >= first.time - 0.4 else {
+    guard let idx = portActiveLyricIndex(in: lines, at: time) else {
         return nil
     }
-    return lines.last(where: { $0.time <= time + 0.15 })?.id
+    return lines[idx].id
 }
 
 // MARK: - Weichgezeichneter Album-Hintergrund (Vorgerendert + Equatable isoliert: 0 Live-Blur-Stall beim Öffnen)
@@ -3183,77 +3210,38 @@ private struct FullscreenScrubberView: View {
     }
 }
 
-private struct FullscreenSyncedLyricsScrollView: View {
-    @ObservedObject private var progress = AudioPlayerProgress.shared
-    let lyricsLines: [LyricLine]
-    let lyricsSizeScale: CGFloat
-    var lineSpacing: CGFloat = 20
-    var verticalPadding: CGFloat = 80
-    let onSeek: (Double) -> Void
-
-    var body: some View {
-        let currentId = activeLyricLineId(in: lyricsLines, at: progress.currentTime)
-        ScrollViewReader { proxy in
-            ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: lineSpacing) {
-                    ForEach(lyricsLines) { line in
-                        let isCurrent = currentId == line.id
-                        Text(line.text)
-                            .font(.system(size: 22 * lyricsSizeScale, weight: isCurrent ? .bold : .medium))
-                            .foregroundColor(isCurrent ? Color.white : Color.white.opacity(0.32))
-                            .lineSpacing(4)
-                            .id(line.id)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                onSeek(line.time)
-                            }
-                            .animation(.easeInOut(duration: 0.25), value: isCurrent)
-                    }
-                }
-                .padding(.vertical, verticalPadding)
-            }
-            .mask(
-                LinearGradient(
-                    gradient: Gradient(stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.12),
-                        .init(color: .black, location: 0.88),
-                        .init(color: .clear, location: 1.0)
-                    ]),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .onChange(of: currentId) { newId in
-                if let id = newId {
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        proxy.scrollTo(id, anchor: .center)
-                    }
-                }
-            }
-        }
-    }
-}
-
 private struct FullscreenSyncedLyricsCompactList: View {
     @ObservedObject private var progress = AudioPlayerProgress.shared
     let lyricsLines: [LyricLine]
     let onSeek: (Double) -> Void
 
     var body: some View {
-        let currentId = activeLyricLineId(in: lyricsLines, at: progress.currentTime)
+        let activeIdx = portActiveLyricIndex(in: lyricsLines, at: progress.currentTime)
+        let hasTimed = lyricsLines.contains { $0.isTimed }
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(lyricsLines) { line in
-                let isCurrent = currentId == line.id
+            ForEach(Array(lyricsLines.enumerated()), id: \.element.id) { index, line in
+                let isCurrent = (activeIdx == index)
+                let dist = activeIdx.map { abs(index - $0) }
+                let rowOpacity: Double = !hasTimed ? 0.85 : (isCurrent ? 1.0 : (dist == 1 ? 0.48 : 0.28))
+                let rowBlur: CGFloat = (!hasTimed || isCurrent || UIAccessibility.isReduceTransparencyEnabled)
+                    ? 0.0
+                    : min(3.0, CGFloat(dist ?? 1) * 0.9)
                 Text(line.text)
-                    .font(.system(size: 18, weight: isCurrent ? .bold : .medium))
-                    .foregroundColor(isCurrent ? Color.white : Color.white.opacity(0.32))
+                    .font(.system(size: 19, weight: isCurrent ? .bold : .semibold))
+                    .tracking(-0.3)
+                    .foregroundColor(.white)
+                    .opacity(rowOpacity)
+                    .scaleEffect(isCurrent && hasTimed ? 1.03 : 0.96, anchor: .leading)
+                    .blur(radius: rowBlur)
                     .lineSpacing(4)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        onSeek(line.time)
+                        if line.isTimed {
+                            onSeek(line.time)
+                        }
                     }
-                    .animation(.easeInOut(duration: 0.25), value: isCurrent)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.86), value: isCurrent)
+                    .animation(.easeInOut(duration: 0.35), value: rowBlur)
             }
         }
     }

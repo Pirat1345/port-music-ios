@@ -2902,16 +2902,34 @@ public final class MusicService {
                             return clean
                         }
                     }
-                    // Strukturierte Backend-Antwort (LyricsResponse mit lines: [{ text, start, end }])
+                    // Strukturierte Backend-Antwort (LyricsResponse mit lines: [{ text, start, end, words }])
                     if let lines = json["lines"] as? [[String: Any]], !lines.isEmpty {
+                        func fmtTag(_ sec: Double) -> String {
+                            let clamped = max(0.0, sec)
+                            let m = Int(clamped) / 60
+                            let s = Int(clamped) % 60
+                            let h = Int((clamped.truncatingRemainder(dividingBy: 1.0) * 100.0).rounded()) % 100
+                            return String(format: "%02d:%02d.%02d", m, s, h)
+                        }
                         var lrcBuilder = ""
                         for line in lines {
                             let lineText = (line["text"] as? String ?? "").trimmingCharacters(in: .whitespaces)
                             let start = line["start"] as? Double ?? 0.0
-                            let min = Int(start) / 60
-                            let sec = Int(start) % 60
-                            let hundredths = Int((start.truncatingRemainder(dividingBy: 1.0)) * 100)
-                            lrcBuilder += String(format: "[%02d:%02d.%02d]%@\n", min, sec, hundredths, lineText)
+                            if let rawWords = line["words"] as? [[String: Any]], !rawWords.isEmpty {
+                                var lineContent = ""
+                                for (idx, w) in rawWords.enumerated() {
+                                    let wText = (w["text"] as? String ?? "")
+                                    let wStart = w["start"] as? Double ?? start
+                                    let joined = w["joined"] as? Bool ?? false
+                                    if idx > 0 && !joined && !lineContent.hasSuffix(" ") && !wText.hasPrefix(" ") {
+                                        lineContent += " "
+                                    }
+                                    lineContent += "<\(fmtTag(wStart))>\(wText)"
+                                }
+                                lrcBuilder += "[\(fmtTag(start))]\(lineContent)\n"
+                            } else {
+                                lrcBuilder += "[\(fmtTag(start))]\(lineText)\n"
+                            }
                         }
                         if !lrcBuilder.isEmpty {
                             return lrcBuilder

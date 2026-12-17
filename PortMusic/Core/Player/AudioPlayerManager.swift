@@ -87,9 +87,26 @@ public final class AudioPlayerManager: ObservableObject {
 
     // Entkoppelte Wiedergabeposition: AudioPlayerProgress publiziert separat,
     // damit nicht der gesamte SwiftUI-View-Tree (HomeView, MainTabView, TrackRows) 4x pro Sekunde invalidiert wird.
+    private var lastClockSampleHostTime: TimeInterval = 0
+    private var lastClockSampleSongTime: Double = 0
+
     public var currentTime: Double {
         get { AudioPlayerProgress.shared.currentTime }
-        set { AudioPlayerProgress.shared.currentTime = newValue }
+        set {
+            AudioPlayerProgress.shared.currentTime = newValue
+            lastClockSampleSongTime = newValue
+            lastClockSampleHostTime = ProcessInfo.processInfo.systemUptime
+        }
+    }
+
+    public func liveInterpolatedPlaybackTime() -> Double {
+        let base = AudioPlayerProgress.shared.currentTime
+        guard isPlaying, !isBuffering, isEngineItemActivated, lastClockSampleHostTime > 0 else {
+            return base
+        }
+        let elapsed = max(0.0, ProcessInfo.processInfo.systemUptime - lastClockSampleHostTime)
+        let interpolated = lastClockSampleSongTime + min(0.32, elapsed)
+        return duration > 0 ? min(duration, interpolated) : interpolated
     }
 
     public private(set) var currentServerURL: String? = nil
@@ -2604,6 +2621,8 @@ public final class AudioPlayerManager: ObservableObject {
             self.bufferingGraceWorkItem?.cancel()
             self.bufferingGraceWorkItem = nil
             self.isBuffering = false
+            self.lastClockSampleSongTime = AudioPlayerProgress.shared.currentTime
+            self.lastClockSampleHostTime = ProcessInfo.processInfo.systemUptime
         case .paused:
             if !self.isPlaying {
                 self.bufferingGraceWorkItem?.cancel()
