@@ -86,6 +86,14 @@ private extension AnyTransition {
     }
 }
 
+private struct PortUpNextPromotionPayload: Equatable {
+    let id: UUID
+    let title: String
+    let artist: String
+    let containerWidth: CGFloat
+    let dragOffset: CGFloat
+}
+
 private struct PortAppleMusicArtworkView: UIViewRepresentable {
     let image: UIImage?
     let coverURL: URL?
@@ -96,6 +104,7 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
     let transitionDirection: Int
     let isPlaying: Bool
     let cornerRadius: CGFloat
+    var promotionPayload: PortUpNextPromotionPayload? = nil
 
     final class ArtworkHostView: UIView {
         let shadowContainer = UIView()
@@ -121,8 +130,10 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
         var currentMotionFallbackURL: URL? = nil
         var animatedCoversEnabled: Bool = true
         var loadTask: Task<Void, Never>? = nil
+        var lastHandledPromotionId: UUID? = nil
         private var lastBounds: CGRect = .zero
         private weak var activeTransitionSnapshot: UIView? = nil
+        private weak var activePromoOverlay: UIView? = nil
         private var lastTransitionAt: Double = 0
         private var motionPlayer: AVPlayer? = nil
         private var motionPlayToken: UUID = UUID()
@@ -394,6 +405,9 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
             activeTransitionSnapshot?.layer.removeAllAnimations()
             activeTransitionSnapshot?.removeFromSuperview()
             activeTransitionSnapshot = nil
+            activePromoOverlay?.layer.removeAllAnimations()
+            activePromoOverlay?.removeFromSuperview()
+            activePromoOverlay = nil
 
             let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000.0
             let isBurst = (lastTransitionAt > 0 && (now - lastTransitionAt) < 0.14)
@@ -440,6 +454,188 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
                     }
                 }
             )
+        }
+
+        func animateUpNextPromotion(
+            payload: PortUpNextPromotionPayload,
+            targetIsPlaying: Bool,
+            applyNewImage: () -> Void
+        ) {
+            activeTransitionSnapshot?.layer.removeAllAnimations()
+            activeTransitionSnapshot?.removeFromSuperview()
+            activeTransitionSnapshot = nil
+            activePromoOverlay?.layer.removeAllAnimations()
+            activePromoOverlay?.removeFromSuperview()
+            activePromoOverlay = nil
+
+            let effectiveBounds = bounds.width > 0 ? bounds : clipContainer.bounds
+            guard effectiveBounds.width > 0, effectiveBounds.height > 0 else {
+                applyNewImage()
+                return
+            }
+
+            let wasPaused = (currentIsPlaying == false)
+            let outgoingImg = imageView.image
+            let outgoingFallbackSnap: UIView? = (outgoingImg == nil)
+                ? clipContainer.snapshotView(afterScreenUpdates: false)
+                : nil
+
+            // Altes Cover als eigene Karte hinter das neue Hauptcover legen
+            let outgoingHost = UIView(frame: effectiveBounds)
+            outgoingHost.center = CGPoint(x: effectiveBounds.midX, y: effectiveBounds.midY)
+            outgoingHost.isUserInteractionEnabled = false
+            outgoingHost.backgroundColor = .clear
+            outgoingHost.clipsToBounds = false
+            outgoingHost.layer.shadowColor = UIColor.black.cgColor
+            outgoingHost.layer.shadowOpacity = 0.45
+            outgoingHost.layer.shadowRadius = 24
+            outgoingHost.layer.shadowOffset = CGSize(width: 0, height: 14)
+            outgoingHost.layer.shadowPath = UIBezierPath(roundedRect: effectiveBounds, cornerRadius: cornerRadius).cgPath
+
+            let outgoingClip = UIView(frame: effectiveBounds)
+            outgoingClip.backgroundColor = UIColor(white: 0.08, alpha: 1.0)
+            outgoingClip.clipsToBounds = true
+            outgoingClip.layer.cornerRadius = cornerRadius
+            outgoingClip.layer.cornerCurve = .continuous
+            outgoingClip.layer.borderWidth = 0.5
+            outgoingClip.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+            outgoingHost.addSubview(outgoingClip)
+
+            if let outgoingImg {
+                let iv = UIImageView(frame: effectiveBounds)
+                iv.image = outgoingImg
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                outgoingClip.addSubview(iv)
+            } else if let snap = outgoingFallbackSnap {
+                snap.frame = effectiveBounds
+                outgoingClip.addSubview(snap)
+            }
+
+            insertSubview(outgoingHost, belowSubview: shadowContainer)
+            activeTransitionSnapshot = outgoingHost
+
+            // Neues Cover sofort in shadowContainer einsetzen
+            applyNewImage()
+
+            // "ALS NÄCHSTES"-Overlay für weiches Ausblenden während des Wachsens in die Mitte
+            let overlay = UIView(frame: effectiveBounds)
+            overlay.isUserInteractionEnabled = false
+            overlay.backgroundColor = .clear
+
+            let gradHeight = effectiveBounds.height * 0.56
+            let gradLayer = CAGradientLayer()
+            gradLayer.frame = CGRect(x: 0, y: effectiveBounds.height - gradHeight, width: effectiveBounds.width, height: gradHeight)
+            gradLayer.colors = [
+                UIColor.black.withAlphaComponent(0.0).cgColor,
+                UIColor.black.withAlphaComponent(0.35).cgColor,
+                UIColor.black.withAlphaComponent(0.84).cgColor
+            ]
+            gradLayer.locations = [0.0, 0.45, 1.0]
+            overlay.layer.addSublayer(gradLayer)
+
+            let badgeLabel = UILabel()
+            badgeLabel.text = "ALS NÄCHSTES"
+            badgeLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
+            badgeLabel.textColor = UIColor.white.withAlphaComponent(0.75)
+
+            let titleLabel = UILabel()
+            titleLabel.text = payload.title
+            titleLabel.font = UIFont.systemFont(ofSize: 23.0, weight: .bold)
+            titleLabel.textColor = .white
+            titleLabel.lineBreakMode = .byTruncatingTail
+
+            let artistLabel = UILabel()
+            artistLabel.text = payload.artist
+            artistLabel.font = UIFont.systemFont(ofSize: 19.5, weight: .medium)
+            artistLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+            artistLabel.lineBreakMode = .byTruncatingTail
+
+            let stack = UIStackView(arrangedSubviews: [badgeLabel, titleLabel, artistLabel])
+            stack.axis = .vertical
+            stack.spacing = 3
+            stack.alignment = .leading
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            overlay.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 19),
+                stack.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -19),
+                stack.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -17)
+            ])
+
+            clipContainer.addSubview(overlay)
+            overlay.layoutIfNeeded()
+            activePromoOverlay = overlay
+
+            let startScaleA: CGFloat = (!UIAccessibility.isReduceMotionEnabled && wasPaused) ? (0.68 * 0.78) : 0.68
+            let startXA = -effectiveBounds.width * 0.21 + payload.dragOffset * 0.65
+            let startXB = effectiveBounds.width * 0.30 + payload.dragOffset * 0.35
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shadowContainer.layer.removeAllAnimations()
+            clipContainer.layer.removeAllAnimations()
+            clipContainer.transform = .identity
+            clipContainer.alpha = 1.0
+            outgoingHost.transform = CGAffineTransform(translationX: startXA, y: 0).scaledBy(x: startScaleA, y: startScaleA)
+            outgoingHost.alpha = 1.0
+            shadowContainer.transform = CGAffineTransform(translationX: startXB, y: 0).scaledBy(x: 0.58, y: 0.58)
+            CATransaction.commit()
+
+            let endScaleB: CGFloat = (!UIAccessibility.isReduceMotionEnabled && !targetIsPlaying) ? 0.78 : 1.0
+            let endTransformB = CGAffineTransform(scaleX: endScaleB, y: endScaleB)
+            let offscreenLeftX = -max(payload.containerWidth * 0.72, effectiveBounds.width * 1.15)
+            let endTransformA = CGAffineTransform(translationX: offscreenLeftX, y: 0).scaledBy(x: 0.46, y: 0.46)
+
+            UIView.animate(
+                withDuration: 0.54,
+                delay: 0,
+                usingSpringWithDamping: 0.86,
+                initialSpringVelocity: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: {
+                    self.shadowContainer.transform = endTransformB
+                    outgoingHost.transform = endTransformA
+                    outgoingHost.alpha = 0.0
+                },
+                completion: { [weak self, weak outgoingHost] _ in
+                    if let outgoingHost {
+                        if self?.activeTransitionSnapshot === outgoingHost {
+                            self?.activeTransitionSnapshot = nil
+                        }
+                        outgoingHost.removeFromSuperview()
+                    }
+                }
+            )
+
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                options: [.allowUserInteraction, .curveEaseOut],
+                animations: {
+                    overlay.alpha = 0.0
+                },
+                completion: { [weak self, weak overlay] _ in
+                    if let overlay {
+                        if self?.activePromoOverlay === overlay {
+                            self?.activePromoOverlay = nil
+                        }
+                        overlay.removeFromSuperview()
+                    }
+                }
+            )
+        }
+
+        func applyShadowAndDimOnly(_ playing: Bool) {
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shadowContainer.layer.shadowRadius = playing ? 28.0 : 7.0
+            shadowContainer.layer.shadowOffset = CGSize(width: 0, height: playing ? 16.0 : 4.0)
+            shadowContainer.layer.shadowOpacity = playing ? 0.48 : 0.16
+            clipContainer.alpha = (reduceMotion && !playing) ? 0.84 : 1.0
+            CATransaction.commit()
+            dimOverlay.alpha = playing ? 0.0 : 0.08
         }
 
         func applyPlayState(_ playing: Bool, animated: Bool) {
@@ -541,14 +737,25 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
     func updateUIView(_ uiView: ArtworkHostView, context: Context) {
         uiView.cornerRadius = cornerRadius
 
+        var didRunUpNextPromotion = false
         if uiView.currentTrackKey != trackKey {
             let oldKey = uiView.currentTrackKey
             uiView.currentTrackKey = trackKey
             uiView.clearMotionVideo()
-            if !oldKey.isEmpty {
-                uiView.animateTrackTransitionIfNeeded(direction: transitionDirection)
+            if !oldKey.isEmpty,
+               let promo = promotionPayload,
+               uiView.lastHandledPromotionId != promo.id {
+                uiView.lastHandledPromotionId = promo.id
+                didRunUpNextPromotion = true
+                uiView.animateUpNextPromotion(payload: promo, targetIsPlaying: isPlaying) {
+                    applyImage(to: uiView)
+                }
+            } else {
+                if !oldKey.isEmpty {
+                    uiView.animateTrackTransitionIfNeeded(direction: transitionDirection)
+                }
+                applyImage(to: uiView)
             }
-            applyImage(to: uiView)
         } else if let directImage = image, uiView.imageView.image !== directImage {
             uiView.loadTask?.cancel()
             uiView.loadTask = nil
@@ -560,7 +767,11 @@ private struct PortAppleMusicArtworkView: UIViewRepresentable {
 
         if let prev = uiView.currentIsPlaying, prev != isPlaying {
             uiView.currentIsPlaying = isPlaying
-            uiView.applyPlayState(isPlaying, animated: true)
+            if didRunUpNextPromotion {
+                uiView.applyShadowAndDimOnly(isPlaying)
+            } else {
+                uiView.applyPlayState(isPlaying, animated: true)
+            }
         } else if uiView.currentIsPlaying == nil {
             uiView.currentIsPlaying = isPlaying
             uiView.applyPlayState(isPlaying, animated: false)
@@ -1442,7 +1653,7 @@ public struct FullscreenPlayerView: View {
                 : nil
             let activeMotion = (motionCoverTrackId == trackKey) ? motionCoverInfo : nil
 
-            let makePrimaryCover = { (suppressInternalTransition: Bool) in
+            let makePrimaryCover = { (promotionPayload: PortUpNextPromotionPayload?) in
                 PortAppleMusicArtworkView(
                     image: player.nowPlayingArtwork,
                     coverURL: fallbackURL,
@@ -1450,9 +1661,10 @@ public struct FullscreenPlayerView: View {
                     motionFallbackURL: activeMotion?.fallbackURL,
                     animatedCoversEnabled: animatedCoversEnabled && player.currentTrack?.isLive != true,
                     trackKey: trackKey,
-                    transitionDirection: suppressInternalTransition ? 0 : player.lastTransitionDirection,
+                    transitionDirection: player.lastTransitionDirection,
                     isPlaying: player.isPlaying,
-                    cornerRadius: cornerRadius
+                    cornerRadius: cornerRadius,
+                    promotionPayload: promotionPayload
                 )
                 .frame(width: maxSize, height: maxSize)
                 .simultaneousGesture(
@@ -1506,7 +1718,7 @@ public struct FullscreenPlayerView: View {
             }
 
             return AnyView(
-                makePrimaryCover(false)
+                makePrimaryCover(nil)
                     .offset(x: artworkDragOffset)
             )
         }
@@ -2444,22 +2656,14 @@ private struct DraggablePlayerSheet<Content: View>: View {
 }
 
 // MARK: - 10s Up-Next Big Cover Vorschau (Chroma-Stil, isoliert für Progress-Ticks)
-private enum PortUpNextMorphPhase: Equatable {
-    case idle
-    case preparing
-    case animating
-}
-
 private struct PortUpNextCoverCardView: View {
     let track: Track
-    let preloadedImage: UIImage?
     let coverURL: URL?
     let size: CGFloat
     let cornerRadius: CGFloat
-    let overlayOpacity: Double
 
     var body: some View {
-        let resolvedImage = preloadedImage ?? coverURL.flatMap { PortImageCache.shared.imageFromMemory(for: $0) }
+        let resolvedImage = coverURL.flatMap { PortImageCache.shared.imageFromMemory(for: $0) }
         ZStack(alignment: .bottomLeading) {
             if let img = resolvedImage {
                 Image(uiImage: img)
@@ -2485,39 +2689,35 @@ private struct PortUpNextCoverCardView: View {
                 }
             }
 
-            if overlayOpacity > 0.001 {
-                LinearGradient(
-                    gradient: Gradient(colors: [
-                        Color.black.opacity(0.0),
-                        Color.black.opacity(0.35),
-                        Color.black.opacity(0.84)
-                    ]),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: size * 0.56)
-                .opacity(overlayOpacity)
+            LinearGradient(
+                gradient: Gradient(colors: [
+                    Color.black.opacity(0.0),
+                    Color.black.opacity(0.35),
+                    Color.black.opacity(0.84)
+                ]),
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: size * 0.56)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("ALS NÄCHSTES")
-                        .font(.system(size: 14.5, weight: .bold))
-                        .tracking(1.9)
-                        .foregroundColor(.white.opacity(0.75))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("ALS NÄCHSTES")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .tracking(1.9)
+                    .foregroundColor(.white.opacity(0.75))
 
-                    Text(track.title)
-                        .font(.system(size: 23.0, weight: .bold))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
+                Text(track.title)
+                    .font(.system(size: 23.0, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
 
-                    Text(track.artist)
-                        .font(.system(size: 19.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.78))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 19)
-                .padding(.bottom, 17)
-                .opacity(overlayOpacity)
+                Text(track.artist)
+                    .font(.system(size: 19.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.78))
+                    .lineLimit(1)
             }
+            .padding(.horizontal, 19)
+            .padding(.bottom, 17)
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -2541,26 +2741,13 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
     let serverURL: String
     let artworkDragOffset: CGFloat
     let onSelectNext: () -> Void
-    let primaryCover: (_ suppressInternalTransition: Bool) -> PrimaryCover
+    let primaryCover: (_ promotionPayload: PortUpNextPromotionPayload?) -> PrimaryCover
 
     @State private var isPreviewActive: Bool = false
     @State private var pinnedPreviewTrack: Track? = nil
-    @State private var renderedTrackKey: String = ""
-    @State private var capturedCurrentTrack: Track? = nil
-    @State private var capturedCurrentImage: UIImage? = nil
-    @State private var capturedWasPaused: Bool = false
-
-    @State private var morphPhase: PortUpNextMorphPhase = .idle
-    @State private var promotionToken: UUID = UUID()
-    @State private var outgoingTrack: Track? = nil
-    @State private var outgoingImage: UIImage? = nil
-    @State private var outgoingStartScale: CGFloat = 0.68
-    @State private var outgoingStartDragOffset: CGFloat = 0
-    @State private var promotedTrack: Track? = nil
-    @State private var promotedStartDragOffset: CGFloat = 0
-    @State private var promotedOverlayOpacity: Double = 1.0
-    @State private var promotedCardOpacity: Double = 1.0
-    @State private var revealPrimaryDuringMorph: Bool = false
+    @State private var lastSeenTrackKey: String = ""
+    @State private var upcomingPromotionId: UUID = UUID()
+    @State private var activePromotionPayload: PortUpNextPromotionPayload? = nil
 
     private var upcomingTrack: Track? {
         player.upcomingPreviewTrack
@@ -2575,148 +2762,61 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
     }
 
     private func computeShouldPreparePreview(currentTime: Double) -> Bool {
-        guard computeCanUsePreview(), morphPhase == .idle else {
+        guard computeCanUsePreview(), currentTime >= 1.0 else {
             return false
         }
         let remaining = max(0.0, player.duration - currentTime)
-        return remaining <= 12.5
+        return remaining <= 14.0
     }
 
     private func computeShouldShowPreview(currentTime: Double) -> Bool {
-        guard computeCanUsePreview(),
-              morphPhase == .idle,
-              currentTime >= 1.0 else {
+        guard computeCanUsePreview(), currentTime >= 1.0 else {
             return false
         }
         let remaining = max(0.0, player.duration - currentTime)
         if isPreviewActive {
-            // Bleibt aktiv bis zum Songwechsel oder bis zum Zurückspulen über 10.8s Restzeit
             return remaining <= 10.8
         }
         return remaining <= 10.0
     }
 
-    private func resetMorphImmediately() {
-        promotionToken = UUID()
-        morphPhase = .idle
-        outgoingTrack = nil
-        outgoingImage = nil
-        promotedTrack = nil
-        promotedOverlayOpacity = 1.0
-        promotedCardOpacity = 1.0
-        revealPrimaryDuringMorph = false
-    }
-
-    private func snapshotCurrentTrackMetadata() {
-        renderedTrackKey = trackKey
-        guard let cur = player.currentTrack, cur.id == trackKey else {
-            capturedCurrentTrack = nil
-            capturedCurrentImage = nil
-            capturedWasPaused = false
-            return
-        }
-        capturedCurrentTrack = cur
-        capturedWasPaused = !player.isPlaying
-        if let directImg = player.nowPlayingArtwork {
-            capturedCurrentImage = directImg
-        } else if let url = resolveTrackCoverURL(cur, serverURL: serverURL),
-                  let cached = PortImageCache.shared.imageFromMemory(for: url) {
-            capturedCurrentImage = cached
-        } else {
-            capturedCurrentImage = nil
-        }
-    }
-
     var body: some View {
-        let sameTrackPass = (trackKey == renderedTrackKey)
-        let isPendingPromotion = isPreviewActive && !sameTrackPass && pinnedPreviewTrack?.id == trackKey
-        let isActiveMorph = isPendingPromotion || (morphPhase != .idle && sameTrackPass)
+        let sameTrackPass = (trackKey == lastSeenTrackKey)
+        let isInlinePromotion = isPreviewActive && !sameTrackPass && pinnedPreviewTrack?.id == trackKey
+        let inlinePromoPayload: PortUpNextPromotionPayload? = isInlinePromotion
+            ? pinnedPreviewTrack.map {
+                PortUpNextPromotionPayload(
+                    id: upcomingPromotionId,
+                    title: $0.title,
+                    artist: $0.artist,
+                    containerWidth: containerWidth,
+                    dragOffset: artworkDragOffset
+                )
+            }
+            : nil
+        let effectivePromoPayload = activePromotionPayload ?? inlinePromoPayload
 
-        let suppressBuiltInTransition = isActiveMorph
-        let hidePrimaryForMorph = isPendingPromotion || (morphPhase != .idle && sameTrackPass && !revealPrimaryDuringMorph)
-
-        let showPreviewLayout = isPreviewActive && !isActiveMorph && sameTrackPass && pinnedPreviewTrack != nil
+        let showPreviewLayout = isPreviewActive && sameTrackPass && !isInlinePromotion && pinnedPreviewTrack != nil
 
         let previewScale: CGFloat = 0.58
         let hiddenScale: CGFloat = 0.49
         let restOffsetX = maxSize * 0.30
         let hiddenRightOffsetX = max(containerWidth * 0.58, maxSize * 0.92)
-        let outgoingLeftOffsetX = -max(containerWidth * 0.72, maxSize * 1.15)
-
-        let effectiveOutgoingTrack: Track? = isPendingPromotion
-            ? capturedCurrentTrack
-            : ((morphPhase != .idle && sameTrackPass) ? outgoingTrack : nil)
-        let effectiveOutgoingImage: UIImage? = isPendingPromotion ? capturedCurrentImage : outgoingImage
-        let effectiveOutgoingStartScale: CGFloat = isPendingPromotion
-            ? (capturedWasPaused ? 0.68 * 0.78 : 0.68)
-            : outgoingStartScale
-
-        let effectivePromotedTrack: Track? = isPendingPromotion
-            ? pinnedPreviewTrack
-            : ((morphPhase != .idle && sameTrackPass) ? promotedTrack : nil)
 
         ZStack {
-            // 1. Ausgehender Song (gleitet beim Übergang 0:00 / Skip sauber nach links weg)
-            if let outTrack = effectiveOutgoingTrack {
-                let isAnimatingOut = (morphPhase == .animating && sameTrackPass)
-                let outStartX = -maxSize * 0.21 + (isPendingPromotion ? artworkDragOffset * 0.65 : outgoingStartDragOffset * 0.65)
-                PortUpNextCoverCardView(
-                    track: outTrack,
-                    preloadedImage: effectiveOutgoingImage,
-                    coverURL: resolveTrackCoverURL(outTrack, serverURL: serverURL),
-                    size: maxSize,
-                    cornerRadius: cornerRadius,
-                    overlayOpacity: 0.0
-                )
-                .id("outgoing-\(outTrack.id)")
-                .allowsHitTesting(false)
-                .scaleEffect(isAnimatingOut ? 0.48 : effectiveOutgoingStartScale)
-                .offset(x: isAnimatingOut ? outgoingLeftOffsetX : outStartX)
-                .opacity(isAnimatingOut ? 0.0 : 1.0)
-                .zIndex(1)
-            }
-
-            // 2. Aktives Hauptcover
-            primaryCover(suppressBuiltInTransition)
+            primaryCover(effectivePromoPayload)
                 .scaleEffect(showPreviewLayout ? 0.68 : 1.0)
                 .offset(x: (showPreviewLayout ? -maxSize * 0.21 : 0.0) + artworkDragOffset * (showPreviewLayout ? 0.65 : 1.0))
-                .opacity(hidePrimaryForMorph ? 0.0 : 1.0)
-                .zIndex(2)
+                .zIndex(1)
 
-            // 3. Promoted-Cover (wächst beim Songwechsel nahtlos von rechts in die Mitte)
-            if let promoTrack = effectivePromotedTrack {
-                let isAnimatingIn = (morphPhase == .animating && sameTrackPass)
-                let promoStartX = restOffsetX + (isPendingPromotion ? artworkDragOffset * 0.35 : promotedStartDragOffset * 0.35)
-                let activeOverlayOpacity = isPendingPromotion ? 1.0 : promotedOverlayOpacity
-                let activeCardOpacity = isPendingPromotion ? 1.0 : promotedCardOpacity
-
-                PortUpNextCoverCardView(
-                    track: promoTrack,
-                    preloadedImage: nil,
-                    coverURL: resolveTrackCoverURL(promoTrack, serverURL: serverURL),
-                    size: maxSize,
-                    cornerRadius: cornerRadius,
-                    overlayOpacity: activeOverlayOpacity
-                )
-                .id("promoted-\(promoTrack.id)")
-                .allowsHitTesting(false)
-                .scaleEffect(isAnimatingIn ? 1.0 : previewScale)
-                .offset(x: isAnimatingIn ? 0.0 : promoStartX)
-                .opacity(activeCardOpacity)
-                .zIndex(3)
-            }
-
-            // 4. 10s-Vorschau-Karte (nur montiert kurz vor Ende des aktuellen Songs — verschwindet beim Songwechsel sofort)
-            if !isActiveMorph, sameTrackPass, let nextTrack = pinnedPreviewTrack {
+            if sameTrackPass, !isInlinePromotion, let nextTrack = pinnedPreviewTrack {
                 let previewVisible = showPreviewLayout
                 Button(action: onSelectNext) {
                     PortUpNextCoverCardView(
                         track: nextTrack,
-                        preloadedImage: nil,
                         coverURL: resolveTrackCoverURL(nextTrack, serverURL: serverURL),
                         size: maxSize,
-                        cornerRadius: cornerRadius,
-                        overlayOpacity: 1.0
+                        cornerRadius: cornerRadius
                     )
                     .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 }
@@ -2727,7 +2827,7 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
                 .opacity(previewVisible ? 1.0 : 0.0)
                 .allowsHitTesting(previewVisible)
                 .accessibilityLabel("Nächster Song: \(nextTrack.title) von \(nextTrack.artist)")
-                .zIndex(4)
+                .zIndex(2)
             }
         }
         .frame(width: containerWidth, height: maxSize)
@@ -2742,8 +2842,9 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
             }
         }
         .onAppear {
-            resetMorphImmediately()
-            snapshotCurrentTrackMetadata()
+            lastSeenTrackKey = trackKey
+            activePromotionPayload = nil
+            upcomingPromotionId = UUID()
             let nowTime = progress.currentTime
             let shouldShow = computeShouldShowPreview(currentTime: nowTime)
             if shouldShow || computeShouldPreparePreview(currentTime: nowTime) {
@@ -2753,29 +2854,22 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
             }
             isPreviewActive = shouldShow && pinnedPreviewTrack != nil
         }
-        .onChange(of: player.nowPlayingArtwork) { newImg in
-            if trackKey == renderedTrackKey, player.currentTrack?.id == trackKey, let newImg {
-                capturedCurrentImage = newImg
-            }
-        }
-        .onChange(of: player.isPlaying) { playing in
-            if morphPhase == .idle, trackKey == renderedTrackKey {
-                capturedWasPaused = !playing
-            }
-        }
         .onChange(of: progress.currentTime) { newTime in
-            guard morphPhase == .idle, trackKey == renderedTrackKey else { return }
+            guard trackKey == lastSeenTrackKey else { return }
 
             let shouldShow = computeShouldShowPreview(currentTime: newTime)
             if shouldShow {
                 if pinnedPreviewTrack == nil, let candidate = upcomingTrack {
                     var tx = Transaction()
+                    tx.disablesAnimations = true
                     tx.animation = nil
                     withTransaction(tx) {
                         pinnedPreviewTrack = candidate
+                        upcomingPromotionId = UUID()
+                        activePromotionPayload = nil
                     }
-                    DispatchQueue.main.async {
-                        guard self.morphPhase == .idle, self.trackKey == self.renderedTrackKey else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                        guard self.trackKey == self.lastSeenTrackKey else { return }
                         if self.computeShouldShowPreview(currentTime: self.progress.currentTime), self.pinnedPreviewTrack != nil {
                             withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
                                 self.isPreviewActive = true
@@ -2789,13 +2883,17 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
             } else if computeShouldPreparePreview(currentTime: newTime) {
                 if let candidate = upcomingTrack, pinnedPreviewTrack?.id != candidate.id {
                     var tx = Transaction()
+                    tx.disablesAnimations = true
                     tx.animation = nil
                     withTransaction(tx) {
                         pinnedPreviewTrack = candidate
+                        upcomingPromotionId = UUID()
+                        activePromotionPayload = nil
                     }
                 }
-            } else if !isPreviewActive && pinnedPreviewTrack != nil && max(0.0, player.duration - newTime) > 13.5 {
+            } else if !isPreviewActive && pinnedPreviewTrack != nil && max(0.0, player.duration - newTime) > 15.0 {
                 var tx = Transaction()
+                tx.disablesAnimations = true
                 tx.animation = nil
                 withTransaction(tx) {
                     pinnedPreviewTrack = nil
@@ -2804,89 +2902,35 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
 
             let targetActive = shouldShow && pinnedPreviewTrack != nil
             if targetActive != isPreviewActive {
+                if targetActive {
+                    upcomingPromotionId = UUID()
+                    activePromotionPayload = nil
+                }
                 withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
                     isPreviewActive = targetActive
                 }
             }
         }
         .onChange(of: trackKey) { newKey in
-            let wasPromotingFromPreview = isPreviewActive && pinnedPreviewTrack?.id == newKey
-            let prevTrack = capturedCurrentTrack
-            let prevImage = capturedCurrentImage
-            let prevWasPaused = capturedWasPaused
-            let prevPromotedTrack = pinnedPreviewTrack
-            let currentDrag = artworkDragOffset
+            let promotedTarget = (isPreviewActive && pinnedPreviewTrack?.id == newKey) ? pinnedPreviewTrack : nil
+            let promoPayload: PortUpNextPromotionPayload? = promotedTarget.map {
+                PortUpNextPromotionPayload(
+                    id: upcomingPromotionId,
+                    title: $0.title,
+                    artist: $0.artist,
+                    containerWidth: containerWidth,
+                    dragOffset: artworkDragOffset
+                )
+            }
 
-            snapshotCurrentTrackMetadata()
-
-            if wasPromotingFromPreview, let prevPromotedTrack {
-                let token = UUID()
-                var tx = Transaction()
-                tx.animation = nil
-                withTransaction(tx) {
-                    promotionToken = token
-                    isPreviewActive = false
-                    pinnedPreviewTrack = nil
-                    outgoingTrack = prevTrack
-                    outgoingImage = prevImage
-                    outgoingStartScale = prevWasPaused ? (0.68 * 0.78) : 0.68
-                    outgoingStartDragOffset = currentDrag
-                    promotedTrack = prevPromotedTrack
-                    promotedStartDragOffset = currentDrag
-                    promotedOverlayOpacity = 1.0
-                    promotedCardOpacity = 1.0
-                    revealPrimaryDuringMorph = false
-                    morphPhase = .preparing
-                }
-
-                DispatchQueue.main.async {
-                    guard self.promotionToken == token, self.trackKey == newKey else { return }
-                    withAnimation(.spring(response: 0.54, dampingFraction: 0.86)) {
-                        self.morphPhase = .animating
-                    }
-                    withAnimation(.easeOut(duration: 0.22)) {
-                        self.promotedOverlayOpacity = 0.0
-                    }
-
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.54) {
-                        guard self.promotionToken == token, self.trackKey == newKey else { return }
-                        var revealTx = Transaction()
-                        revealTx.animation = nil
-                        withTransaction(revealTx) {
-                            self.revealPrimaryDuringMorph = true
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-                            guard self.promotionToken == token, self.trackKey == newKey else { return }
-                            withAnimation(.easeOut(duration: 0.14)) {
-                                self.promotedCardOpacity = 0.0
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                                guard self.promotionToken == token, self.trackKey == newKey else { return }
-                                var cleanupTx = Transaction()
-                                cleanupTx.animation = nil
-                                withTransaction(cleanupTx) {
-                                    self.resetMorphImmediately()
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                let wasOpen = isPreviewActive
-                var tx = Transaction()
-                tx.animation = nil
-                withTransaction(tx) {
-                    resetMorphImmediately()
-                    pinnedPreviewTrack = nil
-                    if !wasOpen {
-                        isPreviewActive = false
-                    }
-                }
-                if wasOpen {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
-                        isPreviewActive = false
-                    }
-                }
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            tx.animation = nil
+            withTransaction(tx) {
+                lastSeenTrackKey = newKey
+                activePromotionPayload = promoPayload
+                isPreviewActive = false
+                pinnedPreviewTrack = nil
             }
         }
         .onChange(of: upNextCoverPreviewEnabled) { enabled in
