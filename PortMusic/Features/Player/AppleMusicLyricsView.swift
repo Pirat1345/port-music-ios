@@ -423,7 +423,7 @@ public struct PortAppleMusicLyricsView: View {
                     }()
                     let anim: Animation = reduceMotion
                         ? .easeInOut(duration: 0.25)
-                        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: isJump ? 0.36 : 0.52)
+                        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: isJump ? 0.38 : 0.62)
                     withAnimation(anim) {
                         proxy.scrollTo(id, anchor: scrollAnchor)
                     }
@@ -506,11 +506,11 @@ private struct AppleMusicLyricRow: View {
         let base: Double
         switch absDist {
         case 1:
-            base = isUpcoming ? 0.54 : 0.40
+            base = isUpcoming ? 0.56 : 0.48
         case 2:
-            base = isUpcoming ? 0.38 : 0.28
+            base = isUpcoming ? 0.42 : 0.34
         case 3:
-            base = 0.24
+            base = 0.26
         default:
             base = 0.18
         }
@@ -523,53 +523,50 @@ private struct AppleMusicLyricRow: View {
         }
         guard let d = distance else {
             guard lineIndex > 0, lineIndex <= 6 else { return 0.0 }
-            return min(3.4, CGFloat(lineIndex) * 1.1)
+            return min(3.2, CGFloat(lineIndex) * 0.95)
         }
         let absDist = abs(d)
         // Weit außerhalb des Viewports keine teuren GPU-Blur-Filter halten
         guard absDist >= 1 && absDist <= 7 else { return 0.0 }
         switch absDist {
-        case 1: return 1.15
-        case 2: return 2.15
-        case 3: return 3.05
-        case 4: return 3.85
-        default: return 4.35
+        case 1: return 0.85
+        case 2: return 1.80
+        case 3: return 2.65
+        case 4: return 3.40
+        default: return 4.00
         }
     }
 
     private var targetScale: CGFloat {
         guard isSynced else { return 1.0 }
         if isCurrent {
-            return reduceMotion ? 1.0 : 1.045
+            return reduceMotion ? 1.0 : 1.028
         }
         if isBrowsing {
             return 0.985
         }
         guard let d = distance else {
-            return 0.96
+            return 0.97
         }
         switch abs(d) {
-        case 1: return 0.955
-        case 2: return 0.94
-        default: return 0.925
+        case 1: return 0.97
+        case 2: return 0.955
+        default: return 0.94
         }
-    }
-
-    private var targetLiftY: CGFloat {
-        guard isSynced, !reduceMotion else { return 0.0 }
-        return isCurrent ? -2.5 : 0.0
     }
 
     private var cascadeDelay: Double {
         guard isSynced, !reduceMotion, !isBrowsing, let d = distance, d > 0 else { return 0.0 }
-        return min(0.18, Double(d) * 0.032)
+        return min(0.14, Double(d) * 0.025)
     }
 
     var body: some View {
         let motionAnim: Animation = reduceMotion
-            ? .easeInOut(duration: 0.22)
-            : .spring(response: 0.54, dampingFraction: 0.86).delay(cascadeDelay)
-        let blurAnim: Animation = .easeInOut(duration: 0.42).delay(cascadeDelay)
+            ? .easeInOut(duration: 0.24)
+            : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.58).delay(cascadeDelay)
+        let blurAnim: Animation = reduceMotion
+            ? .easeInOut(duration: 0.24)
+            : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.54).delay(cascadeDelay)
 
         Group {
             if isSynced && !line.words.isEmpty {
@@ -597,7 +594,6 @@ private struct AppleMusicLyricRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(targetOpacity)
         .scaleEffect(targetScale, anchor: .leading)
-        .offset(y: targetLiftY)
         .blur(radius: targetBlur)
         .animation(motionAnim, value: isCurrent)
         .animation(motionAnim, value: targetScale)
@@ -622,32 +618,21 @@ private struct UnifiedKaraokeWordLineView: View {
     var body: some View {
         let wordSpacing = max(5.0, fontSize * 0.25)
         let lineSpacing = max(3.0, fontSize * 0.14)
-        let font = Font.system(size: fontSize, weight: .bold)
 
-        if isCurrent {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isLivePlaying)) { _ in
-                let currentTime = AudioPlayerManager.shared.liveInterpolatedPlaybackTime()
-                WordFlowLayout(wordSpacing: wordSpacing, lineSpacing: lineSpacing) {
-                    ForEach(words) { word in
-                        ActiveKaraokeWordSpan(
-                            word: word,
-                            currentTime: currentTime,
-                            fontSize: fontSize,
-                            reduceMotion: reduceMotion
-                        )
-                        .layoutValue(key: WordJoinKey.self, value: word.joined)
-                    }
-                }
-            }
-        } else {
+        // Durchgehend identische View-Struktur (pausierte TimelineView bei inaktiven Zeilen),
+        // damit SwiftUI beim Zeilenwechsel keinen harten View-Rebuild ausloest.
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isCurrent || !isLivePlaying)) { _ in
+            let currentTime = isCurrent ? AudioPlayerManager.shared.liveInterpolatedPlaybackTime() : 0.0
             WordFlowLayout(wordSpacing: wordSpacing, lineSpacing: lineSpacing) {
                 ForEach(words) { word in
-                    Text(word.text)
-                        .font(font)
-                        .tracking(-0.42)
-                        .foregroundColor(.white)
-                        .fixedSize(horizontal: true, vertical: true)
-                        .layoutValue(key: WordJoinKey.self, value: word.joined)
+                    ActiveKaraokeWordSpan(
+                        word: word,
+                        currentTime: currentTime,
+                        fontSize: fontSize,
+                        isActiveLine: isCurrent,
+                        reduceMotion: reduceMotion
+                    )
+                    .layoutValue(key: WordJoinKey.self, value: word.joined)
                 }
             }
         }
@@ -658,6 +643,7 @@ private struct ActiveKaraokeWordSpan: View {
     let word: LyricWord
     let currentTime: Double
     let fontSize: CGFloat
+    let isActiveLine: Bool
     let reduceMotion: Bool
 
     private var sweepProgress: CGFloat {
@@ -690,16 +676,16 @@ private struct ActiveKaraokeWordSpan: View {
     }
 
     var body: some View {
-        let p = sweepProgress
+        let p = isActiveLine ? sweepProgress : 0.0
         let font = Font.system(size: fontSize, weight: .bold)
 
         ZStack(alignment: .leading) {
             Text(word.text)
                 .font(font)
                 .tracking(-0.42)
-                .foregroundColor(Color.white.opacity(0.36))
+                .foregroundColor(Color.white.opacity(isActiveLine ? 0.46 : 1.0))
 
-            if p > 0.002 {
+            if isActiveLine && p > 0.002 {
                 let litWord = Text(word.text)
                     .font(font)
                     .tracking(-0.42)
@@ -740,7 +726,7 @@ private struct ActiveKaraokeWordSpan: View {
             }
         }
         .fixedSize(horizontal: true, vertical: true)
-        .offset(y: liftY)
+        .offset(y: isActiveLine ? liftY : 0.0)
     }
 }
 
