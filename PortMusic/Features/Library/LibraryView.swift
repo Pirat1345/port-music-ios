@@ -668,13 +668,14 @@ public struct LibraryView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(Color.white.opacity(0.32))
                     }
-                    .padding(.vertical, 14)
+                    .frame(minHeight: 52)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PlainButtonStyle())
 
-                Divider()
-                    .background(Color.white.opacity(0.14))
+                Rectangle()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(height: 0.5)
                     .padding(.leading, 42)
             }
         }

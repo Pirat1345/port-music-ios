@@ -1602,10 +1602,10 @@ public final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        // Geordnete Sammlungen (Album, Artist, Playlist) mit > 1 Titel duerfen nicht durch 15 Fremd-Empfehlungen vor Titel 2 zerstoert werden.
+        // Geordnete Sammlungen (Album, Artist, Playlist) mit verbliebenen Folgetiteln nicht durch 15 Fremd-Empfehlungen unterbrechen
         if let qId = activeQueueId,
            (qId.hasPrefix("album:") || qId.hasPrefix("artist:") || qId.hasPrefix("playlist:")),
-           self.queue.count > 1 {
+           self.queueIndex + 1 < self.queue.count {
             return
         }
 

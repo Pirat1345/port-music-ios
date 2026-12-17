@@ -2748,6 +2748,7 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
     @State private var lastSeenTrackKey: String = ""
     @State private var upcomingPromotionId: UUID = UUID()
     @State private var activePromotionPayload: PortUpNextPromotionPayload? = nil
+    @State private var lastDiagKey: String = ""
 
     private var upcomingTrack: Track? {
         player.upcomingPreviewTrack
@@ -2778,6 +2779,132 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
             return remaining <= 10.8
         }
         return remaining <= 10.0
+    }
+
+    private func logUpNextOnce(key: String, message: String) {
+        guard lastDiagKey != key else { return }
+        lastDiagKey = key
+        DebugLogStore.shared.log(tag: "upnext", category: .stream, message: message)
+    }
+
+    private func logBlockedReasonIfNearEnd(currentTime: Double) {
+        guard player.duration > 0, player.currentTrack?.isLive != true else { return }
+        let remaining = max(0.0, player.duration - currentTime)
+        guard remaining <= 11.5 else { return }
+
+        if !upNextCoverPreviewEnabled {
+            logUpNextOnce(key: "\(trackKey)|disabled", message: "Vorschau aus (Einstellung deaktiviert)")
+        } else if UIAccessibility.isReduceMotionEnabled {
+            logUpNextOnce(key: "\(trackKey)|reduceMotion", message: "Vorschau aus (iOS Bewegung reduzieren aktiv)")
+        } else if player.duration < 18.0 {
+            logUpNextOnce(key: "\(trackKey)|short", message: "Vorschau übersprungen: Dauer \(String(format: "%.1f", player.duration))s < 18s")
+        } else if upcomingTrack == nil {
+            logUpNextOnce(
+                key: "\(trackKey)|nilUpcoming",
+                message: "Vorschau übersprungen (upcoming=nil): qIdx=\(player.queueIndex)/\(player.queue.count) shuffle=\(player.isShuffle) repeat=\(player.isRepeat) jam=\(JamManager.shared.isInJam) offline=\(SessionManager.shared.isOfflineMode) online=\(SessionManager.shared.allowsOnlineRequests)"
+            )
+        }
+    }
+
+    private func syncTrackChange(to newKey: String) {
+        let promotedTarget = (isPreviewActive && pinnedPreviewTrack?.id == newKey) ? pinnedPreviewTrack : nil
+        let promoPayload: PortUpNextPromotionPayload? = promotedTarget.map {
+            PortUpNextPromotionPayload(
+                id: upcomingPromotionId,
+                title: $0.title,
+                artist: $0.artist,
+                containerWidth: containerWidth,
+                dragOffset: artworkDragOffset
+            )
+        }
+
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        tx.animation = nil
+        withTransaction(tx) {
+            lastSeenTrackKey = newKey
+            activePromotionPayload = promoPayload
+            isPreviewActive = false
+            pinnedPreviewTrack = nil
+            lastDiagKey = ""
+        }
+
+        if let promo = promoPayload {
+            DebugLogStore.shared.log(tag: "upnext", category: .stream, message: "Cover-Promotion gestartet -> '\(promo.title)'")
+        }
+    }
+
+    private func evaluatePreviewState(at newTime: Double) {
+        if trackKey != lastSeenTrackKey {
+            syncTrackChange(to: trackKey)
+        }
+
+        let shouldShow = computeShouldShowPreview(currentTime: newTime)
+        if shouldShow {
+            if pinnedPreviewTrack == nil, let candidate = upcomingTrack {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                tx.animation = nil
+                withTransaction(tx) {
+                    pinnedPreviewTrack = candidate
+                    upcomingPromotionId = UUID()
+                    activePromotionPayload = nil
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                    if self.computeShouldShowPreview(currentTime: self.progress.currentTime),
+                       let activeCandidate = self.pinnedPreviewTrack {
+                        let rem = max(0.0, self.player.duration - self.progress.currentTime)
+                        self.logUpNextOnce(
+                            key: "\(self.trackKey)|shown|\(activeCandidate.id)",
+                            message: "10s-Vorschau aktiv -> '\(activeCandidate.title)' (rest=\(String(format: "%.1f", rem))s, dur=\(String(format: "%.1f", self.player.duration))s)"
+                        )
+                        withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
+                            self.isPreviewActive = true
+                        }
+                    }
+                }
+                return
+            } else if let candidate = upcomingTrack, pinnedPreviewTrack?.id != candidate.id {
+                pinnedPreviewTrack = candidate
+            }
+        } else if computeShouldPreparePreview(currentTime: newTime) {
+            if let candidate = upcomingTrack, pinnedPreviewTrack?.id != candidate.id {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                tx.animation = nil
+                withTransaction(tx) {
+                    pinnedPreviewTrack = candidate
+                    upcomingPromotionId = UUID()
+                    activePromotionPayload = nil
+                }
+            }
+        } else {
+            logBlockedReasonIfNearEnd(currentTime: newTime)
+            if !isPreviewActive && pinnedPreviewTrack != nil && max(0.0, player.duration - newTime) > 15.0 {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                tx.animation = nil
+                withTransaction(tx) {
+                    pinnedPreviewTrack = nil
+                }
+            }
+        }
+
+        let targetActive = shouldShow && pinnedPreviewTrack != nil
+        if targetActive != isPreviewActive {
+            if targetActive, let activeCandidate = pinnedPreviewTrack {
+                upcomingPromotionId = UUID()
+                activePromotionPayload = nil
+                let rem = max(0.0, player.duration - newTime)
+                logUpNextOnce(
+                    key: "\(trackKey)|shown|\(activeCandidate.id)",
+                    message: "10s-Vorschau aktiv -> '\(activeCandidate.title)' (rest=\(String(format: "%.1f", rem))s, dur=\(String(format: "%.1f", player.duration))s)"
+                )
+            }
+            withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
+                isPreviewActive = targetActive
+            }
+        }
     }
 
     var body: some View {
@@ -2845,6 +2972,7 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
             lastSeenTrackKey = trackKey
             activePromotionPayload = nil
             upcomingPromotionId = UUID()
+            lastDiagKey = ""
             let nowTime = progress.currentTime
             let shouldShow = computeShouldShowPreview(currentTime: nowTime)
             if shouldShow || computeShouldPreparePreview(currentTime: nowTime) {
@@ -2855,83 +2983,16 @@ private struct PortUpNextBigCoverSection<PrimaryCover: View>: View {
             isPreviewActive = shouldShow && pinnedPreviewTrack != nil
         }
         .onChange(of: progress.currentTime) { newTime in
-            guard trackKey == lastSeenTrackKey else { return }
-
-            let shouldShow = computeShouldShowPreview(currentTime: newTime)
-            if shouldShow {
-                if pinnedPreviewTrack == nil, let candidate = upcomingTrack {
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    tx.animation = nil
-                    withTransaction(tx) {
-                        pinnedPreviewTrack = candidate
-                        upcomingPromotionId = UUID()
-                        activePromotionPayload = nil
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-                        guard self.trackKey == self.lastSeenTrackKey else { return }
-                        if self.computeShouldShowPreview(currentTime: self.progress.currentTime), self.pinnedPreviewTrack != nil {
-                            withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
-                                self.isPreviewActive = true
-                            }
-                        }
-                    }
-                    return
-                } else if let candidate = upcomingTrack, pinnedPreviewTrack?.id != candidate.id {
-                    pinnedPreviewTrack = candidate
-                }
-            } else if computeShouldPreparePreview(currentTime: newTime) {
-                if let candidate = upcomingTrack, pinnedPreviewTrack?.id != candidate.id {
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    tx.animation = nil
-                    withTransaction(tx) {
-                        pinnedPreviewTrack = candidate
-                        upcomingPromotionId = UUID()
-                        activePromotionPayload = nil
-                    }
-                }
-            } else if !isPreviewActive && pinnedPreviewTrack != nil && max(0.0, player.duration - newTime) > 15.0 {
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                tx.animation = nil
-                withTransaction(tx) {
-                    pinnedPreviewTrack = nil
-                }
-            }
-
-            let targetActive = shouldShow && pinnedPreviewTrack != nil
-            if targetActive != isPreviewActive {
-                if targetActive {
-                    upcomingPromotionId = UUID()
-                    activePromotionPayload = nil
-                }
-                withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
-                    isPreviewActive = targetActive
-                }
-            }
+            evaluatePreviewState(at: newTime)
+        }
+        .onChange(of: player.duration) { _ in
+            evaluatePreviewState(at: progress.currentTime)
+        }
+        .onChange(of: upcomingTrack?.id) { _ in
+            evaluatePreviewState(at: progress.currentTime)
         }
         .onChange(of: trackKey) { newKey in
-            let promotedTarget = (isPreviewActive && pinnedPreviewTrack?.id == newKey) ? pinnedPreviewTrack : nil
-            let promoPayload: PortUpNextPromotionPayload? = promotedTarget.map {
-                PortUpNextPromotionPayload(
-                    id: upcomingPromotionId,
-                    title: $0.title,
-                    artist: $0.artist,
-                    containerWidth: containerWidth,
-                    dragOffset: artworkDragOffset
-                )
-            }
-
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            tx.animation = nil
-            withTransaction(tx) {
-                lastSeenTrackKey = newKey
-                activePromotionPayload = promoPayload
-                isPreviewActive = false
-                pinnedPreviewTrack = nil
-            }
+            syncTrackChange(to: newKey)
         }
         .onChange(of: upNextCoverPreviewEnabled) { enabled in
             if !enabled {
