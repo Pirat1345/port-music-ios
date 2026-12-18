@@ -97,6 +97,8 @@ public struct DesktopLiquidSidebarView: View {
     public let onOpenProfile: () -> Void
     public let onOpenNavbarSettings: () -> Void
 
+    @ObservedObject private var tabOverrides = TabCustomizationStore.shared
+
     public init(
         serverURL: String,
         user: UserProfile,

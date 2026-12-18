@@ -36,27 +36,47 @@ public enum MainTabItem: Int, CaseIterable {
     }
 }
 
-// MARK: - Rich Liquid Glass Tab Model (Home, Library, Radio, Search, Podcasts)
+// MARK: - Rich Liquid Glass Tab Model (Core Tabs + Shortcut Tabs)
 public enum LiquidTabID: String, CaseIterable, Identifiable {
     case home = "home"
     case library = "library"
     case radio = "radio"
     case search = "search"
     case podcasts = "podcasts"
+    // Optionale Direkt-Shortcuts (Stufe 2)
+    case favorites = "favorites"
+    case downloads = "downloads"
+    case newReleases = "new_releases"
+    case jam = "jam"
+    case history = "history"
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var isShortcut: Bool {
+        switch self {
+        case .favorites, .downloads, .newReleases, .jam, .history:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var defaultTitle: String {
         switch self {
         case .home: return "Startseite"
         case .library: return "Bibliothek"
         case .radio: return "Radio"
         case .search: return "Suche"
         case .podcasts: return "Podcasts"
+        case .favorites: return "Favoriten"
+        case .downloads: return "Downloads"
+        case .newReleases: return "Neuheiten"
+        case .jam: return "Jam"
+        case .history: return "Verlauf"
         }
     }
 
-    public func iconName(isSelected: Bool) -> String {
+    public func defaultIconName(isSelected: Bool) -> String {
         switch self {
         case .home:
             return isSelected ? "house.fill" : "house"
@@ -68,7 +88,25 @@ public enum LiquidTabID: String, CaseIterable, Identifiable {
             return "magnifyingglass"
         case .podcasts:
             return isSelected ? "mic.fill" : "mic"
+        case .favorites:
+            return isSelected ? "heart.fill" : "heart"
+        case .downloads:
+            return isSelected ? "arrow.down.circle.fill" : "arrow.down.circle"
+        case .newReleases:
+            return "sparkles"
+        case .jam:
+            return isSelected ? "person.2.fill" : "person.2"
+        case .history:
+            return isSelected ? "clock.fill" : "clock"
         }
+    }
+
+    public var title: String {
+        TabCustomizationStore.shared.resolvedTitle(for: self)
+    }
+
+    public func iconName(isSelected: Bool) -> String {
+        TabCustomizationStore.shared.resolvedIconName(for: self, isSelected: isSelected)
     }
 }
 
@@ -129,11 +167,13 @@ public struct MainTabView: View {
     @AppStorage("ipad_app_layout_mode") private var ipadAppLayoutMode: String = "liquid_stage"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var tabOverrides = TabCustomizationStore.shared
     @State private var homePath: [AppRoute] = []
     @State private var libraryPath: [AppRoute] = []
     @State private var radioPath: [AppRoute] = []
     @State private var podcastsPath: [AppRoute] = []
     @State private var searchPath: [AppRoute] = []
+    @State private var shortcutPaths: [LiquidTabID: [AppRoute]] = [:]
     @ObservedObject private var playerPresence = AudioPlayerVisibility.shared
     @ObservedObject private var session = SessionManager.shared
 
@@ -249,7 +289,7 @@ public struct MainTabView: View {
                         useNativeSearchRole: useNativeSearchRole,
                         hideNativeTabBar: hideSystemTabBar
                     )
-                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)_\(useCompactNativeHost)")
+                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)_\(useCompactNativeHost)_\(tabOverrides.revision)")
                     .toolbar(hideSystemTabBar ? .hidden : .visible, for: .tabBar)
                     .background(
                         ZStack {
@@ -563,9 +603,9 @@ public struct MainTabView: View {
             }
             let targetItem: MainTabItem
             switch newTab {
-            case .home, .podcasts, .radio:
+            case .home, .podcasts, .radio, .newReleases, .jam:
                 targetItem = .home
-            case .library:
+            case .library, .favorites, .downloads, .history:
                 targetItem = .library
             case .search:
                 targetItem = .search
@@ -630,6 +670,12 @@ public struct MainTabView: View {
                 if searchPath.last != route { searchPath.append(route) }
             case .podcasts:
                 if podcastsPath.last != route { podcastsPath.append(route) }
+            default:
+                var list = shortcutPaths[activeLiquidTab] ?? []
+                if list.last != route {
+                    list.append(route)
+                    shortcutPaths[activeLiquidTab] = list
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -727,6 +773,7 @@ public struct MainTabView: View {
                 tabs: pillTabs,
                 activeTab: activeLiquidTab,
                 iconsOnly: iconsOnly,
+                overrideRevision: tabOverrides.revision,
                 safeBottom: safeBottom,
                 onSelectTab: { tab in
                     if activeLiquidTab == tab {
@@ -979,6 +1026,13 @@ public struct MainTabView: View {
         .animation(.spring(response: 0.30, dampingFraction: 0.88), value: session.showReconnectedToast)
     }
 
+    private func shortcutPathBinding(for tab: LiquidTabID) -> Binding<[AppRoute]> {
+        Binding(
+            get: { shortcutPaths[tab] ?? [] },
+            set: { shortcutPaths[tab] = $0 }
+        )
+    }
+
     private func popTabToRoot(_ tab: LiquidTabID) {
         switch tab {
         case .home: homePath.removeAll()
@@ -986,6 +1040,7 @@ public struct MainTabView: View {
         case .radio: radioPath.removeAll()
         case .search: searchPath.removeAll()
         case .podcasts: podcastsPath.removeAll()
+        default: shortcutPaths[tab]?.removeAll()
         }
     }
 
@@ -1001,6 +1056,12 @@ public struct MainTabView: View {
             if searchPath.last != route { searchPath.append(route) }
         case .podcasts:
             if podcastsPath.last != route { podcastsPath.append(route) }
+        default:
+            var list = shortcutPaths[activeLiquidTab] ?? []
+            if list.last != route {
+                list.append(route)
+                shortcutPaths[activeLiquidTab] = list
+            }
         }
     }
 
@@ -1016,9 +1077,9 @@ public struct MainTabView: View {
             activeLiquidTab = tab
             let targetItem: MainTabItem
             switch tab {
-            case .home, .podcasts, .radio:
+            case .home, .podcasts, .radio, .newReleases, .jam:
                 targetItem = .home
-            case .library:
+            case .library, .favorites, .downloads, .history:
                 targetItem = .library
             case .search:
                 targetItem = .search
@@ -1151,6 +1212,36 @@ public struct MainTabView: View {
             NavigationStack(path: $podcastsPath) {
                 desktopConfiguredRoot(tab: .podcasts, isDesktopMode: isDesktopMode) {
                     PodcastsDiscoverView(serverURL: serverURL)
+                }
+            }
+        case .favorites:
+            NavigationStack(path: shortcutPathBinding(for: .favorites)) {
+                desktopConfiguredRoot(tab: .favorites, isDesktopMode: isDesktopMode) {
+                    LikedSongsView(serverURL: serverURL)
+                }
+            }
+        case .downloads:
+            NavigationStack(path: shortcutPathBinding(for: .downloads)) {
+                desktopConfiguredRoot(tab: .downloads, isDesktopMode: isDesktopMode) {
+                    LibraryCategoryDetailView(category: "downloaded", serverURL: serverURL)
+                }
+            }
+        case .newReleases:
+            NavigationStack(path: shortcutPathBinding(for: .newReleases)) {
+                desktopConfiguredRoot(tab: .newReleases, isDesktopMode: isDesktopMode) {
+                    NewReleasesView(serverURL: serverURL)
+                }
+            }
+        case .jam:
+            NavigationStack(path: shortcutPathBinding(for: .jam)) {
+                desktopConfiguredRoot(tab: .jam, isDesktopMode: isDesktopMode) {
+                    JamView(serverURL: serverURL)
+                }
+            }
+        case .history:
+            NavigationStack(path: shortcutPathBinding(for: .history)) {
+                desktopConfiguredRoot(tab: .history, isDesktopMode: isDesktopMode) {
+                    LibraryCategoryDetailView(category: "history", serverURL: serverURL)
                 }
             }
         }
@@ -1662,6 +1753,7 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
     let tabs: [LiquidTabID]
     let activeTab: LiquidTabID
     let iconsOnly: Bool
+    let overrideRevision: Int
     let safeBottom: CGFloat
     let onSelectTab: (LiquidTabID) -> Void
     let onLongPress: () -> Void
@@ -1673,6 +1765,7 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
+            overrideRevision: overrideRevision,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1686,6 +1779,7 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
+            overrideRevision: overrideRevision,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1698,6 +1792,7 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
     private let tabBar = UITabBar()
     private var tabs: [LiquidTabID] = []
     private var iconsOnly: Bool = false
+    private var overrideRevision: Int = -1
     private var customSafeBottom: CGFloat = 0
     private var onSelectTab: ((LiquidTabID) -> Void)?
     private var onLongPress: (() -> Void)?
@@ -1737,6 +1832,7 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
         tabs: [LiquidTabID],
         activeTab: LiquidTabID,
         iconsOnly: Bool,
+        overrideRevision: Int,
         safeBottom: CGFloat,
         onSelectTab: @escaping (LiquidTabID) -> Void,
         onLongPress: @escaping () -> Void,
@@ -1752,9 +1848,13 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
             setNeedsLayout()
         }
 
-        let needsRebuild = (self.tabs != tabs) || (self.iconsOnly != iconsOnly) || (tabBar.items?.count != tabs.count)
+        let needsRebuild = (self.tabs != tabs)
+            || (self.iconsOnly != iconsOnly)
+            || (self.overrideRevision != overrideRevision)
+            || (tabBar.items?.count != tabs.count)
         self.tabs = tabs
         self.iconsOnly = iconsOnly
+        self.overrideRevision = overrideRevision
 
         if needsRebuild {
             let items: [UITabBarItem] = tabs.enumerated().map { index, tab in
@@ -1877,285 +1977,3 @@ private struct SearchApartCircle: View {
     }
 }
 
-// MARK: - Navbar Settings Sheet (Tab-Konfiguration & Anzeigeeinstellungen, live-reaktiv auf Fenstergröße)
-struct NavbarSettingsSheet: View {
-    @Binding var iconsOnly: Bool
-    @Binding var scrollMinimize: Bool
-    @Binding var separateLastTab: Bool
-    @Binding var showArtistInBar: Bool
-    @Binding var customTabsRaw: String
-    @ObservedObject private var windowLayout = PortWindowLayoutState.shared
-    @Environment(\.dismiss) private var dismiss
-
-    // Lokaler Zustand: Änderungen werden erst beim Schließen des Menüs ("Fertig") übernommen
-    @State private var localIconsOnly: Bool = false
-    @State private var localScrollMinimize: Bool = false
-    @State private var localSeparateLastTab: Bool = false
-    @State private var localShowArtistInBar: Bool = true
-    @State private var localTabs: [LiquidTabID] = []
-    @State private var editMode: EditMode = .inactive
-    @State private var reorderRefreshToken: Int = 0
-
-    private var isOrderOnly: Bool {
-        windowLayout.isDesktopSidebarMode
-    }
-
-    private var inactiveTabs: [LiquidTabID] {
-        let current = Set(localTabs)
-        let all: [LiquidTabID] = [.home, .library, .radio, .podcasts, .search]
-        return all.filter { !current.contains($0) }
-    }
-
-    private func commitChanges() {
-        var unique: [LiquidTabID] = []
-        for t in localTabs {
-            if !unique.contains(t) {
-                unique.append(t)
-            }
-        }
-        if unique.isEmpty {
-            unique = [.home, .library, .radio, .search]
-        }
-        let newRaw = unique.map(\.rawValue).joined(separator: ",")
-        if customTabsRaw != newRaw {
-            customTabsRaw = newRaw
-        }
-        if iconsOnly != localIconsOnly {
-            iconsOnly = localIconsOnly
-        }
-        if scrollMinimize != localScrollMinimize {
-            scrollMinimize = localScrollMinimize
-        }
-        if separateLastTab != localSeparateLastTab {
-            separateLastTab = localSeparateLastTab
-        }
-        if showArtistInBar != localShowArtistInBar {
-            showArtistInBar = localShowArtistInBar
-        }
-    }
-
-    private func toggleTab(_ tab: LiquidTabID) {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-            if localTabs.contains(tab) {
-                guard localTabs.count > 2 else {
-                    let generator = UINotificationFeedbackGenerator()
-                    generator.notificationOccurred(.warning)
-                    return
-                }
-                localTabs.removeAll { $0 == tab }
-                let generator = UIImpactFeedbackGenerator(style: .medium)
-                generator.impactOccurred()
-            } else {
-                if !localTabs.contains(tab) {
-                    localTabs.append(tab)
-                    reorderRefreshToken &+= 1
-                }
-                let generator = UIImpactFeedbackGenerator(style: .light)
-                generator.impactOccurred()
-            }
-        }
-    }
-
-    private func resetToDefault() {
-        let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-            localTabs = [.home, .library, .radio, .search]
-            reorderRefreshToken &+= 1
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if !isOrderOnly {
-                    Section(
-                        header: Text("Handy- & Kompakt-Leiste").foregroundColor(.white.opacity(0.60)),
-                        footer: Text("Beim Abtrennen wandert der letzte Tab aus deiner Sortierliste (z. B. Suche) in eine eigene runde Glass-Bubble rechts.")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color.white.opacity(0.50))
-                    ) {
-                        Toggle("Nur Icons anzeigen (ohne Text)", isOn: $localIconsOnly)
-                            .tint(Color(hex: "#30d158"))
-
-                        Toggle("Letzten Tab als runde Bubble abtrennen", isOn: $localSeparateLastTab)
-                            .tint(Color(hex: "#30d158"))
-
-                        Toggle("Beim Scrollen minimieren", isOn: $localScrollMinimize)
-                            .tint(Color(hex: "#30d158"))
-                    }
-
-                    Section(header: Text("Now-Playing-Leiste").foregroundColor(.white.opacity(0.60))) {
-                        Toggle("Interpret unter dem Titel", isOn: $localShowArtistInBar)
-                            .tint(Color(hex: "#30d158"))
-                    }
-                } else {
-                    Section(header: Text("Now-Playing-Leiste").foregroundColor(.white.opacity(0.60))) {
-                        Toggle("Interpret unter dem Titel", isOn: $localShowArtistInBar)
-                            .tint(Color(hex: "#30d158"))
-                    }
-                }
-
-                Section(
-                    header:
-                        HStack {
-                            Text("Angezeigte Tabs")
-                                .foregroundColor(.white.opacity(0.60))
-                            Spacer()
-                            if !isOrderOnly {
-                                Button(action: {
-                                    let generator = UIImpactFeedbackGenerator(style: .light)
-                                    generator.impactOccurred()
-                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                        editMode = (editMode == .active ? .inactive : .active)
-                                    }
-                                }) {
-                                    Text(editMode == .active ? "Fertig" : "Bearbeiten")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .textCase(nil)
-                                }
-                            }
-                        },
-                    footer:
-                        Group {
-                            if editMode == .active {
-                                Text("Am Griff rechts anfassen, um die Position sofort zu verschieben. Den Haken tippen, um Tabs an- oder abzuwählen.")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.white.opacity(0.45))
-                            }
-                        }
-                ) {
-                    ForEach(localTabs, id: \.self) { tab in
-                        HStack(spacing: 12) {
-                            // 1. Tab Icon
-                            Image(systemName: tab.iconName(isSelected: true))
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 26)
-
-                            // 2. Tab Titel
-                            Text(tab.title)
-                                .foregroundColor(.white)
-                                .font(.system(size: 15, weight: .medium))
-
-                            Spacer()
-
-                            if editMode == .active {
-                                // 3. Haken zum An- und Abwählen
-                                Button(action: { toggleTab(tab) }) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 22))
-                                        .foregroundColor(.white)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                        .moveDisabled(false)
-                        .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .onMove { indices, newOffset in
-                        localTabs.move(fromOffsets: indices, toOffset: newOffset)
-                    }
-                }
-                .id("tabs_section_\(reorderRefreshToken)")
-
-                // Sektion "Weitere Optionen" wird NUR angezeigt, wenn Bearbeiten aktiv ist und inaktive Tabs vorhanden sind
-                if editMode == .active && !inactiveTabs.isEmpty {
-                    Section(
-                        header: Text("Weitere Optionen").foregroundColor(.white.opacity(0.60)),
-                        footer: Text("Tippe auf den Kreis rechts, um einen Tab wieder unten in der Leiste anzuzeigen.").font(.system(size: 12)).foregroundColor(.white.opacity(0.45))
-                    ) {
-                        ForEach(inactiveTabs, id: \.self) { tab in
-                            HStack(spacing: 12) {
-                                Image(systemName: tab.iconName(isSelected: false))
-                                    .font(.system(size: 16))
-                                    .foregroundColor(.white.opacity(0.60))
-                                    .frame(width: 26)
-
-                                Text(tab.title)
-                                    .foregroundColor(.white.opacity(0.85))
-                                    .font(.system(size: 15))
-
-                                Spacer()
-
-                                // Leerer Kreis zum Hinzufuegen
-                                Button(action: { toggleTab(tab) }) {
-                                    Image(systemName: "circle")
-                                        .font(.system(size: 22))
-                                        .foregroundColor(Color.white.opacity(0.35))
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.vertical, 2)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                toggleTab(tab)
-                            }
-                        }
-                    }
-                }
-
-                if editMode == .active {
-                    Section {
-                        Button(action: resetToDefault) {
-                            HStack {
-                                Spacer()
-                                Text("Standard-Reihenfolge wiederherstellen")
-                                    .foregroundColor(.white)
-                                    .font(.system(size: 14, weight: .semibold))
-                                Spacer()
-                            }
-                        }
-                    }
-                }
-            }
-            .environment(\.editMode, $editMode)
-            .animation(.spring(response: 0.32, dampingFraction: 0.84), value: isOrderOnly)
-            .navigationTitle(isOrderOnly ? "Reihenfolge ändern" : "Navigationsleiste")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Fertig") {
-                        commitChanges()
-                        dismiss()
-                    }
-                    .foregroundColor(.white)
-                }
-            }
-            .onAppear {
-                localIconsOnly = iconsOnly
-                localScrollMinimize = scrollMinimize
-                localSeparateLastTab = separateLastTab
-                localShowArtistInBar = showArtistInBar
-                editMode = isOrderOnly ? .active : .inactive
-                let rawIds = customTabsRaw.split(separator: ",").map(String.init)
-                let parsed = rawIds.compactMap { id -> LiquidTabID? in
-                    if id == "new" { return .podcasts }
-                    return LiquidTabID(rawValue: id)
-                }
-                var unique: [LiquidTabID] = []
-                for t in parsed {
-                    if !unique.contains(t) {
-                        unique.append(t)
-                    }
-                }
-                localTabs = unique.isEmpty ? [.home, .library, .radio, .search] : unique
-            }
-            .onChange(of: windowLayout.isDesktopSidebarMode) { newDesktop in
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
-                    editMode = newDesktop ? .active : .inactive
-                }
-            }
-            .onDisappear {
-                commitChanges()
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
-}
