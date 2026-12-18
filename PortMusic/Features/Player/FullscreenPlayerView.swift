@@ -951,22 +951,15 @@ public struct FullscreenPlayerView: View {
         let bottom: CGFloat
     }
 
-    private static var cachedKeyWindowInsets: UIEdgeInsets?
-
     private static func resolveKeyWindowInsets() -> UIEdgeInsets {
-        if let cached = cachedKeyWindowInsets, cached.top > 0 || cached.bottom > 0 {
-            return cached
-        }
+        // Immer live vom aktuellen Key-Window lesen (kein statischer Cache),
+        // damit beim Drehen zwischen Hoch- und Querformat kein veraltetes top-Inset haengen bleibt.
         let windowScene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first(where: { $0.activationState == .foregroundActive })
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = windowScene?.windows.first(where: { $0.isKeyWindow }) ?? windowScene?.windows.first
-        let insets = window?.safeAreaInsets ?? .zero
-        if insets.top > 0 || insets.bottom > 0 {
-            cachedKeyWindowInsets = insets
-        }
-        return insets
+        return window?.safeAreaInsets ?? .zero
     }
 
     private func resolveHardwareSafeInsets(
@@ -1010,7 +1003,9 @@ public struct FullscreenPlayerView: View {
             let safeLeading = (left >= 36) ? (left + 14) : max(left + 10, 22)
             let safeTrailing = (right >= 36) ? (right + 14) : max(right + 10, 22)
             let safeBottom = max(bottom, 14)
-            return HardwareSafeInsets(top: top, leading: safeLeading, trailing: safeTrailing, bottom: safeBottom)
+            // Im iPhone-Querformat liegt der Ausschnitt seitlich, nicht oben (top ist dort 0pt).
+            let safeLandscapeTop = min(top, 12)
+            return HardwareSafeInsets(top: safeLandscapeTop, leading: safeLeading, trailing: safeTrailing, bottom: safeBottom)
         }
 
         return HardwareSafeInsets(
@@ -1193,7 +1188,7 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Obere Kopfleiste (Drag-Griff zentriert zum Herunterziehen + optionaler Close-Button auf iPad)
     private func topBarSection(safeTop: CGFloat, fullHeight: CGFloat, isLandscape: Bool = false) -> some View {
-        let topDistance = safeTop + (isLandscape ? 6 : 8)
+        let topDistance = isLandscape ? max(safeTop, 4) : (safeTop + 8)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
         return VStack(spacing: 0) {
@@ -1256,7 +1251,7 @@ public struct FullscreenPlayerView: View {
         let safeLeading = hwInsets.leading
         let safeTrailing = hwInsets.trailing
         let safeBottom = hwInsets.bottom
-        let topPad = max(hwInsets.top + 6, 12)
+        let topPad = max(hwInsets.top + 22, 24)
         let availHeight = max(240, geo.size.height - topPad - safeBottom)
         let availWidth = max(300, geo.size.width - safeLeading - safeTrailing)
         let compact = availHeight < 370
