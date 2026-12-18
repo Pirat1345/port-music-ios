@@ -1,127 +1,6 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Persistent Tab Rename / Icon Overrides (wie Chroma SGRTabEditor)
-
-public struct TabCustomOverride: Codable, Equatable {
-    public var title: String?
-    public var symbol: String?
-
-    public init(title: String? = nil, symbol: String? = nil) {
-        self.title = title
-        self.symbol = symbol
-    }
-}
-
-public final class TabCustomizationStore: ObservableObject {
-    public static let shared = TabCustomizationStore()
-    private static let storageKey = "navbar_tab_overrides_v1"
-
-    @Published public private(set) var overrides: [String: TabCustomOverride] = [:]
-    @Published public private(set) var revision: Int = 0
-
-    private init() {
-        load()
-    }
-
-    public func resolvedTitle(for tab: LiquidTabID) -> String {
-        if let custom = overrides[tab.rawValue]?.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !custom.isEmpty {
-            return custom
-        }
-        return tab.defaultTitle
-    }
-
-    public func resolvedIconName(for tab: LiquidTabID, isSelected: Bool) -> String {
-        if let custom = overrides[tab.rawValue]?.symbol?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !custom.isEmpty {
-            if isSelected {
-                let filled = custom.hasSuffix(".fill") ? custom : "\(custom).fill"
-                if UIImage(systemName: filled) != nil {
-                    return filled
-                }
-            }
-            if UIImage(systemName: custom) != nil {
-                return custom
-            }
-        }
-        return tab.defaultIconName(isSelected: isSelected)
-    }
-
-    public func customSymbol(for tab: LiquidTabID) -> String? {
-        overrides[tab.rawValue]?.symbol
-    }
-
-    public func customTitle(for tab: LiquidTabID) -> String? {
-        overrides[tab.rawValue]?.title
-    }
-
-    public func hasCustomOverride(for tab: LiquidTabID) -> Bool {
-        guard let o = overrides[tab.rawValue] else { return false }
-        let hasT = !(o.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let hasS = !(o.symbol?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        return hasT || hasS
-    }
-
-    public func update(tab: LiquidTabID, title: String?, symbol: String?) {
-        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanSymbol = symbol?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTitle = (cleanTitle?.isEmpty == false) ? cleanTitle : nil
-        let finalSymbol = (cleanSymbol?.isEmpty == false) ? cleanSymbol : nil
-
-        if finalTitle == nil && finalSymbol == nil {
-            overrides.removeValue(forKey: tab.rawValue)
-        } else {
-            overrides[tab.rawValue] = TabCustomOverride(title: finalTitle, symbol: finalSymbol)
-        }
-        save()
-        revision &+= 1
-    }
-
-    public func reset(tab: LiquidTabID) {
-        overrides.removeValue(forKey: tab.rawValue)
-        save()
-        revision &+= 1
-    }
-
-    public func resetAll() {
-        overrides.removeAll()
-        save()
-        revision &+= 1
-    }
-
-    private func load() {
-        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
-              let decoded = try? JSONDecoder().decode([String: TabCustomOverride].self, from: data) else {
-            return
-        }
-        overrides = decoded
-    }
-
-    private func save() {
-        if overrides.isEmpty {
-            UserDefaults.standard.removeObject(forKey: Self.storageKey)
-            return
-        }
-        if let data = try? JSONEncoder().encode(overrides) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
-        }
-    }
-}
-
-// MARK: - Curated SF Symbol Palette for Tab Editor
-
-private let curatedTabSymbols: [String] = [
-    "house", "sparkles", "flame", "star",
-    "magnifyingglass", "safari", "globe", "bolt",
-    "music.note.list", "books.vertical", "square.stack", "folder",
-    "heart", "bookmark", "clock", "music.note",
-    "dot.radiowaves.left.and.right", "antenna.radiowaves.left.and.right", "radio", "waveform",
-    "mic", "headphones", "airplayaudio", "hifispeaker",
-    "arrow.down.circle", "tray.and.arrow.down", "icloud.and.arrow.down", "internaldrive",
-    "person.2", "person.3", "music.mic", "guitars"
-]
-
 // MARK: - Navbar Settings Sheet (Chroma SGRNavbarPage + Live Preview + Native UITableView Reorder)
 
 struct NavbarSettingsSheet: View {
@@ -131,7 +10,6 @@ struct NavbarSettingsSheet: View {
     @Binding var showArtistInBar: Bool
     @Binding var customTabsRaw: String
     @ObservedObject private var windowLayout = PortWindowLayoutState.shared
-    @ObservedObject private var tabOverrides = TabCustomizationStore.shared
     @Environment(\.dismiss) private var dismiss
 
     // Lokale Arbeitskopie (wird bei "Fertig" und beim Schließen uebernommen)
@@ -143,7 +21,6 @@ struct NavbarSettingsSheet: View {
     // Einheitliche sortierbare Liste aller verfuegbaren Tabs + Set der aktiven Tabs
     @State private var orderedTabs: [LiquidTabID] = LiquidTabID.allCases
     @State private var enabledTabIds: Set<LiquidTabID> = [.home, .library, .radio, .search]
-    @State private var editingTab: LiquidTabID? = nil
     @State private var externalRefreshToken: Int = 0
 
     private var isOrderOnly: Bool {
@@ -266,8 +143,7 @@ struct NavbarSettingsSheet: View {
                         ChromaTabBarLivePreview(
                             tabs: activeTabsOrdered,
                             iconsOnly: localIconsOnly,
-                            separateLastTab: localSeparateLastTab,
-                            overrideRevision: tabOverrides.revision
+                            separateLastTab: localSeparateLastTab
                         )
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
@@ -290,7 +166,7 @@ struct NavbarSettingsSheet: View {
                                     .foregroundColor(Color.white.opacity(0.55))
                                     .padding(.horizontal, 20)
 
-                                Text("Tippe auf einen Tab, um ihn umzubenennen oder sein Symbol zu ändern. Am Griff rechts ziehen, um die Reihenfolge live zu ändern.")
+                                Text("Am Griff rechts ziehen, um die Reihenfolge live zu ändern. Tippe auf einen Tab, um ihn ein- oder auszublenden.")
                                     .font(.system(size: 13))
                                     .foregroundColor(Color.white.opacity(0.45))
                                     .padding(.horizontal, 20)
@@ -299,17 +175,12 @@ struct NavbarSettingsSheet: View {
                                 ChromaTabReorderTableView(
                                     orderedTabs: orderedTabs,
                                     enabledTabIds: enabledTabIds,
-                                    overrideRevision: tabOverrides.revision,
                                     refreshToken: externalRefreshToken,
                                     onMove: { from, to in
                                         handleMoved(from: from, to: to)
                                     },
                                     onToggle: { tab in
                                         toggleTab(tab)
-                                    },
-                                    onTapRow: { tab in
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        editingTab = tab
                                     }
                                 )
                                 .frame(height: CGFloat(orderedTabs.count) * ChromaTabReorderTableView.rowHeight)
@@ -371,25 +242,6 @@ struct NavbarSettingsSheet: View {
                                     .padding(.vertical, 14)
                                 }
                                 .buttonStyle(.plain)
-
-                                if !tabOverrides.overrides.isEmpty {
-                                    cardDivider
-                                    Button(action: {
-                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                        tabOverrides.resetAll()
-                                        externalRefreshToken &+= 1
-                                    }) {
-                                        HStack {
-                                            Spacer()
-                                            Text("Eigene Namen & Symbole zurücksetzen")
-                                                .font(.system(size: 14, weight: .medium))
-                                                .foregroundColor(Color(hex: "#ff6b6b"))
-                                            Spacer()
-                                        }
-                                        .padding(.vertical, 13)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
                             }
                             .background(Color(red: 0.09, green: 0.09, blue: 0.10))
                             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -409,11 +261,6 @@ struct NavbarSettingsSheet: View {
                     }
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.white)
-                }
-            }
-            .sheet(item: $editingTab) { tab in
-                TabItemEditorSheet(tab: tab) {
-                    externalRefreshToken &+= 1
                 }
             }
             .onAppear {
@@ -437,7 +284,7 @@ struct NavbarSettingsSheet: View {
         ))
         .font(.system(size: 15, weight: .medium))
         .foregroundColor(.white)
-        .tint(Color(hex: "#2f62ff"))
+        .tint(Color.white.opacity(0.42))
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
@@ -456,10 +303,8 @@ private struct ChromaTabBarLivePreview: View {
     let tabs: [LiquidTabID]
     let iconsOnly: Bool
     let separateLastTab: Bool
-    let overrideRevision: Int
 
     var body: some View {
-        let _ = overrideRevision
         let hasDetached = separateLastTab && tabs.count >= 2
         let pillTabs = hasDetached ? Array(tabs.dropLast()) : tabs
         let detachedTab = hasDetached ? tabs.last : nil
@@ -546,11 +391,9 @@ private struct ChromaTabReorderTableView: UIViewRepresentable {
 
     let orderedTabs: [LiquidTabID]
     let enabledTabIds: Set<LiquidTabID>
-    let overrideRevision: Int
     let refreshToken: Int
     let onMove: (Int, Int) -> Void
     let onToggle: (LiquidTabID) -> Void
-    let onTapRow: (LiquidTabID) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -580,13 +423,11 @@ private struct ChromaTabReorderTableView: UIViewRepresentable {
 
         let dataChanged = (coord.lastOrder != orderedTabs)
             || (coord.lastEnabled != enabledTabIds)
-            || (coord.lastOverrideRevision != overrideRevision)
             || (coord.lastRefreshToken != refreshToken)
 
         if dataChanged && !coord.isInternalMove {
             coord.lastOrder = orderedTabs
             coord.lastEnabled = enabledTabIds
-            coord.lastOverrideRevision = overrideRevision
             coord.lastRefreshToken = refreshToken
             uiView.reloadData()
         }
@@ -601,7 +442,6 @@ private struct ChromaTabReorderTableView: UIViewRepresentable {
         var parent: ChromaTabReorderTableView
         var lastOrder: [LiquidTabID] = []
         var lastEnabled: Set<LiquidTabID> = []
-        var lastOverrideRevision: Int = -1
         var lastRefreshToken: Int = -1
         var isInternalMove: Bool = false
 
@@ -609,7 +449,6 @@ private struct ChromaTabReorderTableView: UIViewRepresentable {
             self.parent = parent
             self.lastOrder = parent.orderedTabs
             self.lastEnabled = parent.enabledTabIds
-            self.lastOverrideRevision = parent.overrideRevision
             self.lastRefreshToken = parent.refreshToken
         }
 
@@ -668,7 +507,7 @@ private struct ChromaTabReorderTableView: UIViewRepresentable {
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
             tableView.deselectRow(at: indexPath, animated: true)
             guard lastOrder.indices.contains(indexPath.row) else { return }
-            parent.onTapRow(lastOrder[indexPath.row])
+            parent.onToggle(lastOrder[indexPath.row])
         }
     }
 }
@@ -681,8 +520,6 @@ private final class ChromaTabTableCell: UITableViewCell {
     private let checkButton = UIButton(type: .custom)
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
-    private let badgeLabel = UILabel()
-    private let chevronView = UIImageView()
     private let gripDivider = UIView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -708,26 +545,12 @@ private final class ChromaTabTableCell: UITableViewCell {
         titleLabel.font = UIFont.systemFont(ofSize: 16.5, weight: .semibold)
         titleLabel.textColor = .white
 
-        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        badgeLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
-        badgeLabel.textColor = UIColor.white.withAlphaComponent(0.45)
-
-        chevronView.translatesAutoresizingMaskIntoConstraints = false
-        chevronView.image = UIImage(
-            systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        )
-        chevronView.tintColor = UIColor.white.withAlphaComponent(0.32)
-        chevronView.contentMode = .scaleAspectFit
-
         gripDivider.translatesAutoresizingMaskIntoConstraints = false
         gripDivider.backgroundColor = UIColor.white.withAlphaComponent(0.10)
 
         contentView.addSubview(checkButton)
         contentView.addSubview(iconView)
         contentView.addSubview(titleLabel)
-        contentView.addSubview(badgeLabel)
-        contentView.addSubview(chevronView)
         contentView.addSubview(gripDivider)
 
         NSLayoutConstraint.activate([
@@ -744,20 +567,12 @@ private final class ChromaTabTableCell: UITableViewCell {
             titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 14),
             titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
 
-            badgeLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
-            badgeLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-
             gripDivider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
             gripDivider.topAnchor.constraint(equalTo: contentView.topAnchor),
             gripDivider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             gripDivider.widthAnchor.constraint(equalToConstant: 0.6),
 
-            chevronView.trailingAnchor.constraint(equalTo: gripDivider.leadingAnchor, constant: -14),
-            chevronView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            chevronView.widthAnchor.constraint(equalToConstant: 12),
-            chevronView.heightAnchor.constraint(equalToConstant: 16),
-
-            badgeLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -8)
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: gripDivider.leadingAnchor, constant: -12)
         ])
     }
 
@@ -773,14 +588,11 @@ private final class ChromaTabTableCell: UITableViewCell {
         titleLabel.text = tab.title
         titleLabel.textColor = isEnabled ? .white : UIColor.white.withAlphaComponent(0.50)
 
-        badgeLabel.text = tab.isShortcut ? "Shortcut" : nil
-        badgeLabel.isHidden = !tab.isShortcut
-
         if isEnabled {
             let checkConfig = UIImage.SymbolConfiguration(pointSize: 24, weight: .regular)
                 .applying(UIImage.SymbolConfiguration(paletteColors: [
                     UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0),
-                    UIColor(red: 0.21, green: 0.42, blue: 1.0, alpha: 1.0)
+                    UIColor.white
                 ]))
             checkButton.setImage(UIImage(systemName: "checkmark.circle.fill", withConfiguration: checkConfig), for: .normal)
         } else {
@@ -792,161 +604,5 @@ private final class ChromaTabTableCell: UITableViewCell {
 
     @objc private func handleToggle() {
         onToggleTapped?()
-    }
-}
-
-// MARK: - Compact Tab Rename & Symbol Picker Sheet
-
-private struct TabItemEditorSheet: View {
-    let tab: LiquidTabID
-    let onSaved: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var nameDraft: String = ""
-    @State private var selectedSymbol: String = ""
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 20) {
-                        // Live-Vorschau des einzelnen Tabs
-                        HStack {
-                            Spacer()
-                            VStack(spacing: 5) {
-                                Image(systemName: previewSymbol)
-                                    .font(.system(size: 24, weight: .semibold))
-                                    .foregroundColor(.white)
-                                Text(previewTitle)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 14)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(Color(red: 0.12, green: 0.12, blue: 0.14))
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
-                                    )
-                            )
-                            Spacer()
-                        }
-                        .padding(.top, 8)
-
-                        // Name
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("NAME")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(Color.white.opacity(0.55))
-                                .padding(.horizontal, 4)
-
-                            TextField(tab.defaultTitle, text: $nameDraft)
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .background(Color(red: 0.10, green: 0.10, blue: 0.11))
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-
-                        // Symbol-Auswahl
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("SYMBOL")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(Color.white.opacity(0.55))
-                                .padding(.horizontal, 4)
-
-                            LazyVGrid(columns: columns, spacing: 10) {
-                                ForEach(curatedTabSymbols, id: \.self) { symbol in
-                                    let isSelected = (selectedSymbol == symbol)
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        selectedSymbol = symbol
-                                    } label: {
-                                        Image(systemName: symbol)
-                                            .font(.system(size: 20, weight: isSelected ? .bold : .medium))
-                                            .foregroundColor(isSelected ? .white : Color.white.opacity(0.75))
-                                            .frame(maxWidth: .infinity)
-                                            .frame(height: 52)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                    .fill(isSelected ? Color(hex: "#2f62ff") : Color(red: 0.10, green: 0.10, blue: 0.11))
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-
-                        if TabCustomizationStore.shared.hasCustomOverride(for: tab) {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                TabCustomizationStore.shared.reset(tab: tab)
-                                onSaved()
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    Text("Auf Standard zurücksetzen")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(Color(hex: "#ff6b6b"))
-                                    Spacer()
-                                }
-                                .padding(.vertical, 14)
-                                .background(Color(red: 0.10, green: 0.10, blue: 0.11))
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 28)
-                }
-            }
-            .navigationTitle(tab.defaultTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Abbrechen") {
-                        dismiss()
-                    }
-                    .foregroundColor(Color.white.opacity(0.75))
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Speichern") {
-                        let cleanName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let saveTitle = (cleanName.isEmpty || cleanName == tab.defaultTitle) ? nil : cleanName
-                        let defaultBase = tab.defaultIconName(isSelected: false)
-                        let saveSymbol = (selectedSymbol.isEmpty || selectedSymbol == defaultBase) ? nil : selectedSymbol
-                        TabCustomizationStore.shared.update(tab: tab, title: saveTitle, symbol: saveSymbol)
-                        onSaved()
-                        dismiss()
-                    }
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
-                }
-            }
-            .onAppear {
-                nameDraft = TabCustomizationStore.shared.customTitle(for: tab) ?? tab.defaultTitle
-                selectedSymbol = TabCustomizationStore.shared.customSymbol(for: tab) ?? tab.defaultIconName(isSelected: false)
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
-
-    private var previewTitle: String {
-        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? tab.defaultTitle : trimmed
-    }
-
-    private var previewSymbol: String {
-        selectedSymbol.isEmpty ? tab.defaultIconName(isSelected: true) : selectedSymbol
     }
 }

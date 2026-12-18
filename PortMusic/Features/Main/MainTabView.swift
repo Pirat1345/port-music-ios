@@ -52,16 +52,7 @@ public enum LiquidTabID: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
-    public var isShortcut: Bool {
-        switch self {
-        case .favorites, .downloads, .newReleases, .jam, .history:
-            return true
-        default:
-            return false
-        }
-    }
-
-    public var defaultTitle: String {
+    public var title: String {
         switch self {
         case .home: return "Startseite"
         case .library: return "Bibliothek"
@@ -76,7 +67,7 @@ public enum LiquidTabID: String, CaseIterable, Identifiable {
         }
     }
 
-    public func defaultIconName(isSelected: Bool) -> String {
+    public func iconName(isSelected: Bool) -> String {
         switch self {
         case .home:
             return isSelected ? "house.fill" : "house"
@@ -99,14 +90,6 @@ public enum LiquidTabID: String, CaseIterable, Identifiable {
         case .history:
             return isSelected ? "clock.fill" : "clock"
         }
-    }
-
-    public var title: String {
-        TabCustomizationStore.shared.resolvedTitle(for: self)
-    }
-
-    public func iconName(isSelected: Bool) -> String {
-        TabCustomizationStore.shared.resolvedIconName(for: self, isSelected: isSelected)
     }
 }
 
@@ -167,7 +150,6 @@ public struct MainTabView: View {
     @AppStorage("ipad_app_layout_mode") private var ipadAppLayoutMode: String = "liquid_stage"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject private var tabOverrides = TabCustomizationStore.shared
     @State private var homePath: [AppRoute] = []
     @State private var libraryPath: [AppRoute] = []
     @State private var radioPath: [AppRoute] = []
@@ -289,7 +271,7 @@ public struct MainTabView: View {
                         useNativeSearchRole: useNativeSearchRole,
                         hideNativeTabBar: hideSystemTabBar
                     )
-                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)_\(useCompactNativeHost)_\(tabOverrides.revision)")
+                    .id("main_tabview_\(customTabsRaw)_\(iconsOnly)_\(useNativeSearchRole)_\(useCompactNativeHost)")
                     .toolbar(hideSystemTabBar ? .hidden : .visible, for: .tabBar)
                     .background(
                         ZStack {
@@ -773,7 +755,6 @@ public struct MainTabView: View {
                 tabs: pillTabs,
                 activeTab: activeLiquidTab,
                 iconsOnly: iconsOnly,
-                overrideRevision: tabOverrides.revision,
                 safeBottom: safeBottom,
                 onSelectTab: { tab in
                     if activeLiquidTab == tab {
@@ -1753,7 +1734,6 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
     let tabs: [LiquidTabID]
     let activeTab: LiquidTabID
     let iconsOnly: Bool
-    let overrideRevision: Int
     let safeBottom: CGFloat
     let onSelectTab: (LiquidTabID) -> Void
     let onLongPress: () -> Void
@@ -1765,7 +1745,6 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
-            overrideRevision: overrideRevision,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1779,7 +1758,6 @@ private struct PortNativeCompactTabBarHost: UIViewRepresentable {
             tabs: tabs,
             activeTab: activeTab,
             iconsOnly: iconsOnly,
-            overrideRevision: overrideRevision,
             safeBottom: safeBottom,
             onSelectTab: onSelectTab,
             onLongPress: onLongPress,
@@ -1792,7 +1770,6 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
     private let tabBar = UITabBar()
     private var tabs: [LiquidTabID] = []
     private var iconsOnly: Bool = false
-    private var overrideRevision: Int = -1
     private var customSafeBottom: CGFloat = 0
     private var onSelectTab: ((LiquidTabID) -> Void)?
     private var onLongPress: (() -> Void)?
@@ -1832,7 +1809,6 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
         tabs: [LiquidTabID],
         activeTab: LiquidTabID,
         iconsOnly: Bool,
-        overrideRevision: Int,
         safeBottom: CGFloat,
         onSelectTab: @escaping (LiquidTabID) -> Void,
         onLongPress: @escaping () -> Void,
@@ -1848,13 +1824,9 @@ private final class PortCompactTabBarContainerView: UIView, UITabBarDelegate, UI
             setNeedsLayout()
         }
 
-        let needsRebuild = (self.tabs != tabs)
-            || (self.iconsOnly != iconsOnly)
-            || (self.overrideRevision != overrideRevision)
-            || (tabBar.items?.count != tabs.count)
+        let needsRebuild = (self.tabs != tabs) || (self.iconsOnly != iconsOnly) || (tabBar.items?.count != tabs.count)
         self.tabs = tabs
         self.iconsOnly = iconsOnly
-        self.overrideRevision = overrideRevision
 
         if needsRebuild {
             let items: [UITabBarItem] = tabs.enumerated().map { index, tab in
