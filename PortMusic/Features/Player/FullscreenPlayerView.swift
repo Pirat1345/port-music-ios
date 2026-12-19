@@ -1060,14 +1060,34 @@ public struct FullscreenPlayerView: View {
                 .animation(.easeInOut(duration: 0.40), value: player.currentTrack?.id)
 
                 if isPhoneLandscape {
-                    ZStack(alignment: .top) {
+                    let closeControlsVisible = (activePanel != .lyrics) || landscapeControlsVisible || !player.isPlaying || isScrubbing || UIAccessibility.isVoiceOverRunning
+                    ZStack(alignment: .topLeading) {
                         phoneLandscapeLayout(geo: geo, hwInsets: hwInsets, activePanel: activePanel)
 
-                        topBarSection(safeTop: safeTop, fullHeight: fullHeight, isLandscape: true)
-                            .opacity(activePanel == .lyrics && !landscapeControlsVisible && player.isPlaying ? 0.25 : 1.0)
-                            .animation(.easeInOut(duration: 0.35), value: landscapeControlsVisible)
+                        // Wie Chroma/Vitrine: im Querformat kein schmaler Grab-Handle an der iOS-Randkante,
+                        // sondern ein fester 44x44pt-Schliessen-Button + Pull-to-Dismiss ueber die linke Spalte.
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            dismissTrigger += 1
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(.white.opacity(0.90))
+                                .frame(width: 34, height: 34)
+                                .background(Color.white.opacity(0.16))
+                                .clipShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .accessibilityLabel("Player schließen")
+                        .padding(.leading, max(hwInsets.leading - 6, 10))
+                        .padding(.top, max(hwInsets.top + 8, 12))
+                        .opacity(closeControlsVisible ? 1.0 : 0.0)
+                        .allowsHitTesting(closeControlsVisible)
+                        .animation(.easeInOut(duration: 0.28), value: closeControlsVisible)
                     }
-                    .frame(width: fullWidth, height: fullHeight, alignment: .top)
+                    .frame(width: fullWidth, height: fullHeight, alignment: .topLeading)
                 } else {
                     VStack(spacing: 0) {
                         topBarSection(safeTop: safeTop, fullHeight: fullHeight, isLandscape: false)
@@ -1092,7 +1112,7 @@ public struct FullscreenPlayerView: View {
                 fullWidth: fullWidth,
                 fullHeight: fullHeight,
                 restrictDragToTopBar: (!isTablet && (activePanel == .queue || (activePanel == .lyrics && !lyricsLines.isEmpty))),
-                restrictDragMaxY: isPhoneLandscape ? (safeTop + 42) : (safeTop + 130),
+                restrictDragMaxY: isPhoneLandscape ? 0 : (safeTop + 130),
                 restrictDragLeftMaxX: landscapeLeftMaxX,
                 isSliderActive: isScrubbing || isAdjustingVolume,
                 dismissTrigger: dismissTrigger,
@@ -1260,7 +1280,7 @@ public struct FullscreenPlayerView: View {
         let safeLeading = hwInsets.leading
         let safeTrailing = hwInsets.trailing
         let safeBottom = hwInsets.bottom
-        let topPad = max(hwInsets.top + 30, 32)
+        let topPad = max(hwInsets.top + 12, 16)
         let availHeight = max(240, geo.size.height - topPad - safeBottom)
         let availWidth = max(300, geo.size.width - safeLeading - safeTrailing)
         let compact = availHeight < 370
