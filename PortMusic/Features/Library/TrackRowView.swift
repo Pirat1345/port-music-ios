@@ -223,12 +223,13 @@ public struct TrackRowView: View {
                 ])
             }
         }
-        .portTranslucentPlaylistCover(isPresented: $showAddToPlaylistSheet) {
+        .sheet(isPresented: $showAddToPlaylistSheet) {
             AddToPlaylistSheet(
                 track: track,
                 serverURL: serverURL,
                 excludedPlaylistId: excludedPlaylistId
             )
+            .portAddToPlaylistSheetPresentation()
         }
     }
 

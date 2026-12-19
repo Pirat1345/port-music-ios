@@ -1022,6 +1022,14 @@ public struct FullscreenPlayerView: View {
             let isLandscape = geo.size.width > geo.size.height
             let isTablet = (UIDevice.current.userInterfaceIdiom == .pad) && (geo.size.width >= 768)
             let isPhoneLandscape = !isTablet && isLandscape
+            let landscapeLeftMaxX: CGFloat? = {
+                guard isPhoneLandscape, activePanel != .none else { return nil }
+                let availW = max(300, fullWidth - hwInsets.leading - hwInsets.trailing)
+                let leftW = (activePanel == .lyrics)
+                    ? min(max(236, availW * 0.37), 312)
+                    : min(max(255, availW * 0.41), 350)
+                return hwInsets.leading + leftW + 14
+            }()
             let activePanel = resolvedActivePanel
             let fullWidth = geo.size.width
             let fullHeight = geo.size.height
@@ -1084,7 +1092,8 @@ public struct FullscreenPlayerView: View {
                 fullWidth: fullWidth,
                 fullHeight: fullHeight,
                 restrictDragToTopBar: (!isTablet && (activePanel == .queue || (activePanel == .lyrics && !lyricsLines.isEmpty))),
-                restrictDragMaxY: isPhoneLandscape ? (safeTop + 44) : (safeTop + 130),
+                restrictDragMaxY: isPhoneLandscape ? (safeTop + 42) : (safeTop + 130),
+                restrictDragLeftMaxX: landscapeLeftMaxX,
                 isSliderActive: isScrubbing || isAdjustingVolume,
                 dismissTrigger: dismissTrigger,
                 onDismiss: {
@@ -1142,9 +1151,10 @@ public struct FullscreenPlayerView: View {
         .sheet(isPresented: $showQueueSheet) {
             QueueSheetView(serverURL: serverURL, onClose: { showQueueSheet = false })
         }
-        .portTranslucentPlaylistCover(isPresented: $showAddToPlaylistSheet) {
+        .sheet(isPresented: $showAddToPlaylistSheet) {
             if let current = player.currentTrack {
                 AddToPlaylistSheet(track: current, serverURL: serverURL)
+                    .portAddToPlaylistSheetPresentation()
             }
         }
         .onAppear {
@@ -1188,7 +1198,7 @@ public struct FullscreenPlayerView: View {
 
     // MARK: - Obere Kopfleiste (Drag-Griff zentriert zum Herunterziehen + optionaler Close-Button auf iPad)
     private func topBarSection(safeTop: CGFloat, fullHeight: CGFloat, isLandscape: Bool = false) -> some View {
-        let topDistance = isLandscape ? max(safeTop, 4) : (safeTop + 8)
+        let topDistance = isLandscape ? max(safeTop, 10) : (safeTop + 8)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
         return VStack(spacing: 0) {
@@ -1196,10 +1206,9 @@ public struct FullscreenPlayerView: View {
                 .frame(height: topDistance)
 
             ZStack {
-                // Zentrierter Drag-Griff (Pill Handle) - Antippen schließt, Ziehen folgt flüssig der Hand
+                // Zentrierter Drag-Griff (Pill Handle) mit grosszuegiger 44pt Hit-Zone
                 pullDownHandle
-                    .padding(.vertical, isLandscape ? 4 : 8)
-                    .padding(.horizontal, 24)
+                    .frame(width: 140, height: isLandscape ? 32 : 28)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         dismissTrigger += 1
@@ -1241,9 +1250,9 @@ public struct FullscreenPlayerView: View {
     // MARK: - Drag Handle
     public var pullDownHandle: some View {
         Capsule()
-            .fill(Color.white.opacity(0.55))
-            .frame(width: 46, height: 5)
-            .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
+            .fill(Color.white.opacity(0.62))
+            .frame(width: 50, height: 5)
+            .shadow(color: Color.black.opacity(0.40), radius: 2.5, y: 1)
     }
 
     // MARK: - IPHONE LANDSCAPE LAYOUT (Big Picture & Apple Music 2-Spalten Split)
@@ -1251,7 +1260,7 @@ public struct FullscreenPlayerView: View {
         let safeLeading = hwInsets.leading
         let safeTrailing = hwInsets.trailing
         let safeBottom = hwInsets.bottom
-        let topPad = max(hwInsets.top + 22, 24)
+        let topPad = max(hwInsets.top + 30, 32)
         let availHeight = max(240, geo.size.height - topPad - safeBottom)
         let availWidth = max(300, geo.size.width - safeLeading - safeTrailing)
         let compact = availHeight < 370
@@ -2726,6 +2735,7 @@ private struct DraggablePlayerSheet<Content: View>: View {
     let fullHeight: CGFloat
     let restrictDragToTopBar: Bool
     let restrictDragMaxY: CGFloat
+    var restrictDragLeftMaxX: CGFloat? = nil
     let isSliderActive: Bool
     let dismissTrigger: Int
     let onDismiss: () -> Void
@@ -2786,7 +2796,9 @@ private struct DraggablePlayerSheet<Content: View>: View {
                     let dy = val.translation.height
 
                     if axisLock == .undecided {
-                        if restrictDragToTopBar && val.startLocation.y > restrictDragMaxY {
+                        let inTopZone = val.startLocation.y <= restrictDragMaxY
+                        let inLeftZone = restrictDragLeftMaxX.map { val.startLocation.x <= $0 } ?? false
+                        if restrictDragToTopBar && !inTopZone && !inLeftZone {
                             axisLock = .ignored
                             return
                         }

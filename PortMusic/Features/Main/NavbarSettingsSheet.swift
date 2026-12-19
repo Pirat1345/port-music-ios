@@ -284,7 +284,7 @@ struct NavbarSettingsSheet: View {
         ))
         .font(.system(size: 15, weight: .medium))
         .foregroundColor(.white)
-        .tint(Color.white.opacity(0.42))
+        .tint(Color(hex: "#30d158"))
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
@@ -461,6 +461,11 @@ private struct ChromaTabReorderTableView: UIViewRepresentable {
             let tab = lastOrder[indexPath.row]
             let isEnabled = lastEnabled.contains(tab)
             cell.configure(tab: tab, isEnabled: isEnabled)
+            if indexPath.row == lastOrder.count - 1 {
+                cell.separatorInset = UIEdgeInsets(top: 0, left: 10000, bottom: 0, right: 0)
+            } else {
+                cell.separatorInset = UIEdgeInsets(top: 0, left: 60, bottom: 0, right: 0)
+            }
             cell.onToggleTapped = { [weak self] in
                 self?.parent.onToggle(tab)
             }
@@ -520,7 +525,6 @@ private final class ChromaTabTableCell: UITableViewCell {
     private let checkButton = UIButton(type: .custom)
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
-    private let gripDivider = UIView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -545,13 +549,9 @@ private final class ChromaTabTableCell: UITableViewCell {
         titleLabel.font = UIFont.systemFont(ofSize: 16.5, weight: .semibold)
         titleLabel.textColor = .white
 
-        gripDivider.translatesAutoresizingMaskIntoConstraints = false
-        gripDivider.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-
         contentView.addSubview(checkButton)
         contentView.addSubview(iconView)
         contentView.addSubview(titleLabel)
-        contentView.addSubview(gripDivider)
 
         NSLayoutConstraint.activate([
             checkButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
@@ -566,13 +566,7 @@ private final class ChromaTabTableCell: UITableViewCell {
 
             titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 14),
             titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-
-            gripDivider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
-            gripDivider.topAnchor.constraint(equalTo: contentView.topAnchor),
-            gripDivider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            gripDivider.widthAnchor.constraint(equalToConstant: 0.6),
-
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: gripDivider.leadingAnchor, constant: -12)
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -12)
         ])
     }
 
