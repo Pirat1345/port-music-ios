@@ -1022,14 +1022,6 @@ public struct FullscreenPlayerView: View {
             let isLandscape = geo.size.width > geo.size.height
             let isTablet = (UIDevice.current.userInterfaceIdiom == .pad) && (geo.size.width >= 768)
             let isPhoneLandscape = !isTablet && isLandscape
-            let landscapeLeftMaxX: CGFloat? = {
-                guard isPhoneLandscape, activePanel != .none else { return nil }
-                let availW = max(300, fullWidth - hwInsets.leading - hwInsets.trailing)
-                let leftW = (activePanel == .lyrics)
-                    ? min(max(236, availW * 0.37), 312)
-                    : min(max(255, availW * 0.41), 350)
-                return hwInsets.leading + leftW + 14
-            }()
             let activePanel = resolvedActivePanel
             let fullWidth = geo.size.width
             let fullHeight = geo.size.height
@@ -1040,6 +1032,14 @@ public struct FullscreenPlayerView: View {
                 isLandscape: isPhoneLandscape
             )
             let safeTop = hwInsets.top
+            let landscapeLeftMaxX: CGFloat? = {
+                guard isPhoneLandscape, activePanel != .none else { return nil }
+                let availW = max(300, fullWidth - hwInsets.leading - hwInsets.trailing)
+                let leftW = (activePanel == .lyrics)
+                    ? min(max(236, availW * 0.37), 312)
+                    : min(max(255, availW * 0.41), 350)
+                return hwInsets.leading + leftW + 14
+            }()
             let resolvedBackgroundCoverURL: URL? = {
                 guard player.nowPlayingBlurredBackdrop == nil, player.nowPlayingArtwork == nil else { return nil }
                 return player.currentTrack.flatMap { resolveTrackCoverURL($0, serverURL: serverURL) }

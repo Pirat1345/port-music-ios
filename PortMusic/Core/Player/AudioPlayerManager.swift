@@ -83,6 +83,8 @@ public final class AudioPlayerManager: ObservableObject {
     @Published public private(set) var pastTracks: [Track] = []
 
     @Published public var isShuffle: Bool = false
+    /// Unsortierte Ausgangs-Warteschlange, damit Shuffle an/aus die echte Reihenfolge sauber wiederherstellt.
+    private var unshuffledQueue: [Track] = []
     @Published public var isRepeat: Bool = false
 
     // Entkoppelte Wiedergabeposition: AudioPlayerProgress publiziert separat,
@@ -1829,24 +1831,6 @@ public final class AudioPlayerManager: ObservableObject {
             let downloader = OfflineDownloadManager.shared
             let playableIndices = queue.indices.filter { localPlaybackFileURL(for: queue[$0].id) != nil }
 
-            if isShuffle && playableIndices.count > 1 {
-                let candidates = playableIndices.filter { $0 != queueIndex }
-                if let pick = candidates.randomElement() {
-                    startPlayback(
-                        track: queue[pick],
-                        from: queue,
-                        serverURL: activeURL,
-                        startAt: nil,
-                        qualityOverride: nil,
-                        isQualityRetry: false,
-                        sourceContext: activeSourceContext,
-                        queueId: activeQueueId,
-                        preferredQueueIndex: pick
-                    )
-                    return
-                }
-            }
-
             if let nextIdx = playableIndices.first(where: { $0 > queueIndex }) {
                 startPlayback(
                     track: queue[nextIdx],
@@ -1948,14 +1932,7 @@ public final class AudioPlayerManager: ObservableObject {
         isAdvancingViaNextSkip = true
         defer { isAdvancingViaNextSkip = false }
 
-        var nextIndex = queueIndex + 1
-        if isShuffle && queue.count > 1 {
-            var randomIdx = Int.random(in: 0..<queue.count)
-            while randomIdx == queueIndex && queue.count > 1 {
-                randomIdx = Int.random(in: 0..<queue.count)
-            }
-            nextIndex = randomIdx
-        }
+        let nextIndex = queueIndex + 1
 
         if nextIndex < queue.count {
             let nextTrack = queue[nextIndex]
@@ -1976,6 +1953,14 @@ public final class AudioPlayerManager: ObservableObject {
                 }
             }
         } else if isRepeat {
+            if isShuffle && queue.count > 1 {
+                let currentId = currentTrack?.id
+                var reshuffled = queue.shuffled()
+                if let cid = currentId, reshuffled.first?.id == cid, let swapIdx = reshuffled.indices.dropFirst().first {
+                    reshuffled.swapAt(0, swapIdx)
+                }
+                queue = reshuffled
+            }
             let firstTrack = queue[0]
             startPlayback(
                 track: firstTrack,
@@ -2344,7 +2329,39 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     public func toggleShuffle() {
-        isShuffle.toggle()
+        let nextShuffle = !isShuffle
+        isShuffle = nextShuffle
+
+        if queue.count > 1, queueIndex >= 0, queueIndex < queue.count {
+            let current = queue[queueIndex]
+            if nextShuffle {
+                // Echte deterministische Shuffle-Reihenfolge: Verlauf + aktueller Song bleiben fix,
+                // nur der kommende Teil wird einmalig gemischt (Zurück -> Vor liefert wieder denselben Song).
+                if unshuffledQueue.isEmpty {
+                    unshuffledQueue = queue
+                }
+                let playedPrefix = Array(queue.prefix(queueIndex))
+                let upcoming = Array(queue.suffix(from: queueIndex + 1))
+                let shuffledUpcoming = upcoming.shuffled()
+                queue = playedPrefix + [current] + shuffledUpcoming
+            } else {
+                // Originalreihenfolge sauber wiederherstellen, aktueller Song bleibt aktiv
+                if !unshuffledQueue.isEmpty {
+                    let restored = unshuffledQueue
+                    unshuffledQueue = []
+                    if let curIdx = restored.firstIndex(where: { $0.id == current.id }) {
+                        queue = restored
+                        queueIndex = curIdx
+                    } else {
+                        queue = [current] + restored.filter { $0.id != current.id }
+                        queueIndex = 0
+                    }
+                }
+            }
+        } else if !nextShuffle {
+            unshuffledQueue = []
+        }
+
         clearPreloadedItems(keepOfflineOnly: false)
         rearmNextTrackPrebufferAfterQueueMutation()
     }
@@ -2466,7 +2483,10 @@ public final class AudioPlayerManager: ObservableObject {
         var targetQueue = tracks
         self.isShuffle = shuffle
         if shuffle && targetQueue.count > 1 {
+            self.unshuffledQueue = tracks
             targetQueue.shuffle()
+        } else {
+            self.unshuffledQueue = []
         }
         let first = targetQueue[0]
         if JamManager.shared.isInJam {
@@ -2857,7 +2877,6 @@ public final class AudioPlayerManager: ObservableObject {
     /// Nächster regulärer Titel in der Warteschlange für visuelle Vorschauen (z. B. 10s-Cover-Übergang im Vollbild-Player).
     public var upcomingPreviewTrack: Track? {
         guard !JamManager.shared.isInJam,
-              !isShuffle,
               currentTrack?.isLive != true,
               !queue.isEmpty else {
             return nil
@@ -2904,7 +2923,7 @@ public final class AudioPlayerManager: ObservableObject {
     }
 
     private func prepareNextTrackPrebufferIfNeeded(serverURL: String, forceForDataSaverWindow: Bool) {
-        guard !JamManager.shared.isInJam, !isShuffle, !queue.isEmpty else { return }
+        guard !JamManager.shared.isInJam, !queue.isEmpty else { return }
 
         let nextIdx: Int
         if queueIndex + 1 < queue.count {
